@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download ONNX and .pb model files for opencv-image-edit.
+"""Download the model files (ONNX, .pth) for opencv-image-edit.
 
 Downloads U2NetP (matting), Real-ESRGAN compact (AI upscale), and MobileSAM (segmentation) to
 a target directory. Idempotent — skips files that already exist and match the

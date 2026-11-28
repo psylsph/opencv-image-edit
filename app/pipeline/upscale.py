@@ -5,11 +5,13 @@ it never ran (every request failed). ``"realesrgan"`` is the AI choice now; the 
 ``"fsrcnn"``, ``"lapsrn"``) are kept as aliases so saved settings still work. The model is 4x; 2x runs it and scales the
 result down (sharper than a 2x model of this size would be).
 
-If the model is missing, ``upscale()`` falls back to ``cv2.INTER_LANCZOS4`` so the pipeline stays usable.
+If the model is missing or unreadable, ``upscale()`` falls back to ``cv2.INTER_LANCZOS4`` so the pipeline stays usable
+(and says so in ``notes`` when the caller passes a list).
 """
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import cv2
@@ -17,6 +19,13 @@ import numpy as np
 
 from app.exceptions import ModelNotFoundError
 from app.models import realesrgan
+
+logger = logging.getLogger(__name__)
+
+FALLBACK_NOTE = (
+    "Upscale: the AI model isn't installed or couldn't be read, so a plain resize was used "
+    "(run scripts/download_models.py)."
+)
 
 SUPPORTED_ALGORITHMS = ("realesrgan",)
 LEGACY_ALIASES = ("edsr", "espcn", "fsrcnn", "lapsrn")  # old cv2.dnn_superres names -> realesrgan
@@ -47,6 +56,7 @@ def upscale(
     scale: int = 2,
     algorithm: str = "realesrgan",
     model_dir: Path | str | None = None,
+    notes: list[str] | None = None,
 ) -> np.ndarray:
     """Upscale an image by the given factor.
 
@@ -59,6 +69,7 @@ def upscale(
         algorithm: ``"realesrgan"`` (or one of the old EDSR/ESPCN/FSRCNN/LapSRN names, which mean the same now).
         model_dir: Directory containing the Real-ESRGAN model. Defaults to
             ``settings.model_dir``.
+        notes: if given, ``FALLBACK_NOTE`` is appended when the plain resize was used instead of the model.
 
     Returns:
         Upscaled image with spatial dims multiplied by ``scale``, same
@@ -100,7 +111,10 @@ def upscale(
         out = realesrgan.upscale_x4(img_3d, model_dir)
         if scale != realesrgan.SCALE:
             out = cv2.resize(out, (w * scale, h * scale), interpolation=cv2.INTER_AREA)
-    except ModelNotFoundError:
+    except ModelNotFoundError as exc:
+        logger.info("AI upscale unavailable, using LANCZOS4: %s", exc.message)
+        if notes is not None:
+            notes.append(FALLBACK_NOTE)
         out = cv2.resize(img_3d, (w * scale, h * scale), interpolation=cv2.INTER_LANCZOS4)
 
     # --- reattach upscaled alpha if the input had one -----------------------

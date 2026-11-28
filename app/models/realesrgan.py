@@ -3,7 +3,9 @@
 The official weights are a PyTorch ``.pth`` (``scripts/download_models.py`` fetches it). Torch isn't in the image, so
 the first use reads the tensors with a restricted unpickler (tensors only, nothing else is constructed) and writes the
 network (SRVGGNetCompact: 34 conv + PReLU layers, PixelShuffle, plus a nearest-neighbour skip) as
-``realesr_general_x4v3.onnx`` next to it. Later runs load the ONNX directly.
+``realesr_general_x4v3.onnx`` next to it. Later runs load the ONNX directly; it records which ``.pth`` it came from
+(size and date), so copying in a new ``.pth`` rebuilds it, and an unreadable ONNX is rebuilt too. An unreadable ``.pth``
+(a cut-off download) raises ModelNotFoundError, so upscaling falls back to a plain resize instead of failing.
 
 Replaces EDSR: OpenCV 5 dropped the TensorFlow importer EDSR's ``.pb`` needed, and EDSR (43M parameters) took about
 10 minutes per photo on the container's CPUs; this model (1.2M) takes about half a minute and is sharper on photos.
@@ -28,8 +30,8 @@ PTH_NAME = "realesr-general-x4v3.pth"
 ONNX_NAME = "realesr_general_x4v3.onnx"
 SCALE = 4
 _NUM_CONV = 32  # body: conv, prelu, 32 x (conv, prelu), conv  ->  modules 0..66
-_TILE = 256  # input pixels per tile side (bounds memory: 64 channels x tile^2 floats per layer)
-_PAD = 16  # context around each tile so the seams don't show
+_TILE = 384  # input pixels per tile side (bounds memory: 64 channels x (tile + 2 pad)^2 floats per layer, ~55 MB)
+_PAD = 36  # context around each tile; more than the network's 34 px reach, so tiles match one whole-image pass
 
 # --- reading the .pth without torch ---------------------------------------------------------------------------
 
@@ -153,68 +155,133 @@ def build_onnx(weights: dict[str, np.ndarray]) -> bytes:
     return model.SerializeToString()
 
 
-def model_path(model_dir: Path) -> Path:
-    """The ONNX file, built from the ``.pth`` the first time. Raises ModelNotFoundError if neither is there."""
-    onnx_path = Path(model_dir) / ONNX_NAME
-    if onnx_path.exists():
-        return onnx_path
-    pth = Path(model_dir) / PTH_NAME
-    if not pth.exists():
-        raise ModelNotFoundError(f"upscale model not found: {pth}")
+def _signature(pth: Path) -> str | None:
+    """Size and date of the weights file; the built ONNX records it, so a replaced ``.pth`` is rebuilt."""
+    try:
+        st = pth.stat()
+    except OSError:
+        return None
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+def _onnx_source(onnx_path: Path) -> str | None:
+    """The ``.pth`` signature an ONNX file was built from (None if it has none or can't be read)."""
+    try:
+        import onnx
+
+        model = onnx.load(str(onnx_path), load_external_data=False)
+    except Exception:
+        return None
+    return next((p.value for p in model.metadata_props if p.key == "source"), None)
+
+
+def _build(pth: Path, sig: str) -> bytes:
+    """ONNX bytes from the weights, as ModelNotFoundError if the file is unreadable (a cut-off download, say)."""
+    try:
+        import onnx
+
+        model = onnx.load_from_string(build_onnx(load_pth(pth)))
+        onnx.helper.set_model_props(model, {"source": sig})
+        return model.SerializeToString()
+    except Exception as exc:
+        raise ModelNotFoundError(
+            f"upscale model {pth.name} is unreadable ({exc}); download it again"
+        ) from exc
+
+
+_sessions: dict[str, tuple[str, object]] = {}  # model dir -> (signature, session)
+_broken: dict[
+    str, str
+] = {}  # signature of a .pth that failed to build -> why (not retried until it changes)
+_lock = Lock()
+
+
+def _new_session(src):
+    import onnxruntime as ort
+
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = 0
+    return ort.InferenceSession(src, so, providers=["CPUExecutionProvider"])
+
+
+def _load(model_dir: Path, sig: str | None):
+    """A session for the model in ``model_dir``: the ONNX if it matches the ``.pth``, else built from the ``.pth``."""
+    onnx_path, pth = model_dir / ONNX_NAME, model_dir / PTH_NAME
+    if sig is None:  # no weights file: an ONNX on its own is still usable
+        if not onnx_path.exists():
+            raise ModelNotFoundError(f"upscale model not found: {pth}")
+        try:
+            return _new_session(str(onnx_path))
+        except Exception as exc:
+            raise ModelNotFoundError(f"upscale model {ONNX_NAME} is unreadable ({exc})") from exc
+    if onnx_path.exists() and _onnx_source(onnx_path) == sig:
+        try:
+            return _new_session(str(onnx_path))
+        except Exception:
+            logger.warning("%s is unreadable; building it again from %s", ONNX_NAME, PTH_NAME)
+    if sig in _broken:
+        raise ModelNotFoundError(_broken[sig])
     logger.info("building %s from %s", ONNX_NAME, PTH_NAME)
-    data = build_onnx(load_pth(pth))
+    try:
+        data = _build(pth, sig)
+    except ModelNotFoundError as exc:
+        logger.warning("%s", exc.message)
+        _broken[sig] = exc.message
+        raise
     tmp = onnx_path.with_name(f".{ONNX_NAME}.{os.getpid()}.tmp")
     try:
         tmp.write_bytes(data)
         os.replace(tmp, onnx_path)
-    except OSError:  # read-only model dir: keep it in memory for this process
+    except OSError:  # read-only model dir: the session below is built from the bytes and cached, so this runs once
         tmp.unlink(missing_ok=True)
-        _built_in_memory[str(onnx_path)] = data
-    return onnx_path
-
-
-_built_in_memory: dict[str, bytes] = {}
-_sessions: dict[str, object] = {}
-_lock = Lock()
+        logger.info("model dir is read-only; keeping %s in memory", ONNX_NAME)
+    return _new_session(data)
 
 
 def get_session(model_dir: Path):
-    import onnxruntime as ort
-
     from app.model_cache import mark_model_used
 
     mark_model_used()
+    model_dir = Path(model_dir)
+    sig = _signature(model_dir / PTH_NAME)
+    key = str(model_dir)
     with _lock:
-        path = model_path(model_dir)
-        key = str(path)
-        if key not in _sessions:
-            so = ort.SessionOptions()
-            so.intra_op_num_threads = 0
-            src = _built_in_memory.get(key, key)
-            _sessions[key] = ort.InferenceSession(src, so, providers=["CPUExecutionProvider"])
-        return _sessions[key]
+        cached = _sessions.get(key)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+        session = _load(model_dir, sig)
+        _sessions[key] = (sig, session)
+        return session
 
 
 def clear_cache() -> None:
     with _lock:
         _sessions.clear()
+        _broken.clear()
 
 
 def upscale_x4(img_bgr: np.ndarray, model_dir: Path) -> np.ndarray:
-    """4x BGR uint8 -> BGR uint8, in overlapping tiles so memory stays bounded on large photos."""
+    """4x BGR uint8 -> BGR uint8, in overlapping tiles so memory stays bounded on large photos.
+
+    Each tile carries ``_PAD`` pixels of context, more than the network's reach (34 stacked 3x3 convs see 34 px each
+    way), so a tile's core is exactly what one whole-image pass gives and no seams show. Tiles go straight into the
+    uint8 result; no full-size float copy of a 4x image is ever held.
+    """
     session = get_session(model_dir)
-    rgb = img_bgr[:, :, ::-1].astype(np.float32) / 255.0
-    h, w = rgb.shape[:2]
-    out = np.empty((h * SCALE, w * SCALE, 3), np.float32)
+    h, w = img_bgr.shape[:2]
+    out = np.empty((h * SCALE, w * SCALE, 3), np.uint8)
     for y0 in range(0, h, _TILE):
         for x0 in range(0, w, _TILE):
             y1, x1 = min(y0 + _TILE, h), min(x0 + _TILE, w)
             py0, px0 = max(y0 - _PAD, 0), max(x0 - _PAD, 0)
             py1, px1 = min(y1 + _PAD, h), min(x1 + _PAD, w)
-            tile = rgb[py0:py1, px0:px1].transpose(2, 0, 1)[None]
-            res = session.run(None, {"input": np.ascontiguousarray(tile)})[0][0].transpose(1, 2, 0)
+            tile = img_bgr[py0:py1, px0:px1, ::-1].transpose(2, 0, 1)[None].astype(np.float32)
+            tile *= 1.0 / 255.0
+            res = session.run(None, {"input": np.ascontiguousarray(tile)})[0][0]
             oy, ox = (y0 - py0) * SCALE, (x0 - px0) * SCALE
-            out[y0 * SCALE : y1 * SCALE, x0 * SCALE : x1 * SCALE] = res[
-                oy : oy + (y1 - y0) * SCALE, ox : ox + (x1 - x0) * SCALE
-            ]
-    return np.clip(out[:, :, ::-1] * 255.0 + 0.5, 0, 255).astype(np.uint8)
+            core = res[:, oy : oy + (y1 - y0) * SCALE, ox : ox + (x1 - x0) * SCALE]
+            core *= 255.0
+            core += 0.5
+            np.clip(core, 0, 255, out=core)
+            out[y0 * SCALE : y1 * SCALE, x0 * SCALE : x1 * SCALE] = core[::-1].transpose(1, 2, 0)
+    return out

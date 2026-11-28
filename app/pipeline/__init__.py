@@ -13,7 +13,6 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import Lock
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -21,8 +20,9 @@ import numpy as np
 from app.api.schemas import EditRequest, ProcessRequest
 from app.config import get_settings
 from app.exceptions import ProcessingError, ValidationError
-from app.models.matting import get_matting_model
+from app.models import realesrgan
 from app.models.anime import apply_anime_style
+from app.models.matting import get_matting_model
 from app.models.painting import apply_paint_style
 from app.pipeline.background import (
     apply_background_blur,
@@ -64,7 +64,7 @@ class ProcessResult:
 # the background, selection tools and face swap instead of recomputing them (15-25 s -> about a second).
 
 _CACHE_MAX = 16
-_cache: "OrderedDict[str, tuple[dict, int]]" = OrderedDict()  # key -> (snapshot, bytes)
+_cache: OrderedDict[str, tuple[dict, int]] = OrderedDict()  # key -> (snapshot, bytes)
 _cache_bytes = 0
 _cache_lock = Lock()
 
@@ -107,6 +107,9 @@ def _cache_get(key: str) -> dict | None:
 
 
 _MODEL_EXTENSIONS = (".onnx", ".pb", ".pth", ".pt", ".bin", ".safetensors", ".tflite", ".data")
+# Files the app builds from another model file on first use (that source is fingerprinted instead); counting them would
+# throw the whole cache away the first time one appears.
+_DERIVED_MODELS = frozenset({realesrgan.ONNX_NAME})
 
 
 def _models_fingerprint() -> str:
@@ -120,6 +123,8 @@ def _models_fingerprint() -> str:
                 # Only finished model files: a download in progress (.part, .tmp, dotfiles) or its metadata
                 # changes on every run and would make every run miss the cache.
                 if name.startswith(".") or not name.endswith(_MODEL_EXTENSIONS):
+                    continue
+                if name in _DERIVED_MODELS:
                     continue
                 try:
                     st = os.stat(os.path.join(dirpath, name))
@@ -316,14 +321,8 @@ def _stages(
                     interpolation=cv2.INTER_LANCZOS4,
                 )
             else:
-                from app.pipeline.upscale import Upscaler
-
-                if not Upscaler.available():
-                    st["notes"].append(
-                        "Upscale: the AI model isn't installed, so a plain resize was used "
-                        "(run scripts/download_models.py)."
-                    )
-                up = upscale(st["current"], request.upscale.scale, algorithm)
+                # The note comes from what actually ran (missing or unreadable model -> plain resize).
+                up = upscale(st["current"], request.upscale.scale, algorithm, notes=st["notes"])
             st["current"] = st["upscaled"] = up
 
         out.append(_Stage("Upscale", (request.upscale.model_dump_json(),), run_upscale))
@@ -358,17 +357,17 @@ def _stages(
 def process_pipeline(
     img_bgr: np.ndarray,
     request: ProcessRequest,
-    background_mask: Optional[np.ndarray] = None,
-    background_image: Optional[np.ndarray] = None,
-    matte: Optional[np.ndarray] = None,
-    face_donor: Optional[np.ndarray] = None,
-    face_donors_extra: Optional[list] = None,
-    face_keep: Optional[np.ndarray] = None,
-    edit_mask: Optional[np.ndarray] = None,
-    edit_masks: Optional[list] = None,
+    background_mask: np.ndarray | None = None,
+    background_image: np.ndarray | None = None,
+    matte: np.ndarray | None = None,
+    face_donor: np.ndarray | None = None,
+    face_donors_extra: list | None = None,
+    face_keep: np.ndarray | None = None,
+    edit_mask: np.ndarray | None = None,
+    edit_masks: list | None = None,
     *,
     use_cache: bool = False,
-    progress: Optional[Callable[[dict], None]] = None,
+    progress: Callable[[dict], None] | None = None,
 ) -> ProcessResult:
     """Run the full processing pipeline.
 

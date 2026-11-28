@@ -315,8 +315,102 @@ def test_tiles_join_without_seams(tmp_path, monkeypatch):
     whole = realesrgan.upscale_x4(img, tmp_path)
     monkeypatch.setattr(realesrgan, "_TILE", 32)
     tiled = realesrgan.upscale_x4(img, tmp_path)
+    # The context is wider than the network's reach, so tiles match the whole pass (only float rounding differs).
     diff = np.abs(whole.astype(int) - tiled.astype(int))
-    assert diff.mean() < 0.5 and diff.max() <= 8
+    assert diff.max() <= 1 and diff.mean() < 0.01
+
+
+def test_tile_context_covers_the_networks_reach():
+    from app.models import realesrgan
+
+    reach = realesrgan._NUM_CONV + 2  # one pixel per 3x3 conv: first, 32 in the body, last
+    assert reach <= realesrgan._PAD
+
+
+def test_unreadable_weights_fall_back_to_a_plain_resize_with_a_note(tmp_path, monkeypatch):
+    """A cut-off download mustn't fail the edit; it's tried once, not on every request."""
+    import cv2
+
+    from app.models import realesrgan
+    from app.pipeline.upscale import FALLBACK_NOTE
+
+    (tmp_path / realesrgan.PTH_NAME).write_bytes(b"PK\x03\x04 cut off")
+    calls = []
+    real = realesrgan.load_pth
+    monkeypatch.setattr(realesrgan, "load_pth", lambda p: calls.append(p) or real(p))
+    img = _bgr(30, 20)
+    for _ in range(2):
+        notes: list[str] = []
+        out = upscale(img, 2, "realesrgan", tmp_path, notes=notes)
+        assert notes == [FALLBACK_NOTE]
+        assert np.array_equal(out, cv2.resize(img, (60, 40), interpolation=cv2.INTER_LANCZOS4))
+    assert len(calls) == 1
+    assert not (tmp_path / realesrgan.ONNX_NAME).exists()
+
+
+def test_no_note_when_the_model_ran(tmp_path):
+    from app.models import realesrgan
+
+    _write_torch_zip(tmp_path / realesrgan.PTH_NAME, _fake_weights(zero=True))
+    notes: list[str] = []
+    upscale(_bgr(20, 20), 4, "realesrgan", tmp_path, notes=notes)
+    assert notes == []
+
+
+def test_a_replaced_weights_file_rebuilds_the_onnx(tmp_path):
+    import os
+
+    import cv2
+
+    from app.models import realesrgan
+
+    pth = tmp_path / realesrgan.PTH_NAME
+    _write_torch_zip(pth, _fake_weights(zero=True))
+    img = _bgr(20, 20)
+    nearest = cv2.resize(img, (80, 80), interpolation=cv2.INTER_NEAREST)
+    assert np.array_equal(realesrgan.upscale_x4(img, tmp_path), nearest)
+    brighter = _fake_weights(zero=True)
+    brighter["body.66.bias"][:] = 0.1  # a different model copied in: +25 levels everywhere
+    _write_torch_zip(pth, brighter)
+    st = pth.stat()
+    os.utime(pth, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    expected = np.clip(nearest.astype(int) + 26, 0, 255)
+    assert np.abs(realesrgan.upscale_x4(img, tmp_path).astype(int) - expected).max() <= 1
+    Upscaler.clear_cache()  # and a fresh process uses the rebuilt file
+    assert np.abs(realesrgan.upscale_x4(img, tmp_path).astype(int) - expected).max() <= 1
+
+
+def test_an_unreadable_onnx_is_rebuilt(tmp_path):
+    from app.models import realesrgan
+
+    _write_torch_zip(tmp_path / realesrgan.PTH_NAME, _fake_weights(zero=True))
+    img = _bgr(20, 20)
+    good = realesrgan.upscale_x4(img, tmp_path)
+    onnx_path = tmp_path / realesrgan.ONNX_NAME
+    onnx_path.write_bytes(onnx_path.read_bytes()[:1000])  # truncated
+    Upscaler.clear_cache()
+    assert np.array_equal(realesrgan.upscale_x4(img, tmp_path), good)
+    assert onnx_path.stat().st_size > 1000
+
+
+def test_read_only_model_dir_builds_once(tmp_path, monkeypatch):
+    from app.models import realesrgan
+
+    _write_torch_zip(tmp_path / realesrgan.PTH_NAME, _fake_weights(zero=True))
+
+    def refuse(self, data):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "write_bytes", refuse)
+    builds = []
+    real = realesrgan.build_onnx
+    monkeypatch.setattr(realesrgan, "build_onnx", lambda w: builds.append(1) or real(w))
+    img = _bgr(20, 20)
+    a = realesrgan.upscale_x4(img, tmp_path)
+    b = realesrgan.upscale_x4(img, tmp_path)
+    assert np.array_equal(a, b)
+    assert len(builds) == 1
+    assert not (tmp_path / realesrgan.ONNX_NAME).exists()
 
 
 def test_upscale_2x_runs_the_4x_model_and_scales_down(tmp_path):

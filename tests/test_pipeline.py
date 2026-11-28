@@ -691,3 +691,36 @@ def test_model_fingerprint_ignores_downloads_in_progress(monkeypatch, tmp_path):
     assert P._models_fingerprint() == before
     (tmp_path / "gfpgan.onnx").write_bytes(b"done")
     assert P._models_fingerprint() != before
+
+
+def test_model_fingerprint_ignores_the_onnx_built_from_the_upscale_weights(monkeypatch, tmp_path):
+    """The first AI upscale writes its ONNX next to the .pth; that mustn't throw the stage cache away."""
+    import app.pipeline as P
+    from app.config import get_settings
+    from app.models import realesrgan
+
+    monkeypatch.setattr(get_settings(), "model_dir", tmp_path)
+    (tmp_path / realesrgan.PTH_NAME).write_bytes(b"x")
+    before = P._models_fingerprint()
+    (tmp_path / realesrgan.ONNX_NAME).write_bytes(b"built")
+    assert P._models_fingerprint() == before
+
+
+def test_unreadable_upscale_model_is_a_note_not_an_error(monkeypatch, tmp_path):
+    from app.api.schemas import ProcessRequest
+    from app.config import get_settings
+    from app.models import realesrgan
+    from app.pipeline import process_pipeline
+    from app.pipeline.upscale import FALLBACK_NOTE, Upscaler
+
+    monkeypatch.setattr(get_settings(), "model_dir", tmp_path)
+    (tmp_path / realesrgan.PTH_NAME).write_bytes(b"not a zip")
+    Upscaler.clear_cache()
+    req = ProcessRequest.model_validate(
+        {"upscale": {"enabled": True, "scale": 2, "algorithm": "realesrgan"}}
+    )
+    img = np.full((24, 32, 3), 120, np.uint8)
+    res = process_pipeline(img, req)
+    assert res.final.shape[:2] == (48, 64)
+    assert FALLBACK_NOTE in res.notes
+    Upscaler.clear_cache()

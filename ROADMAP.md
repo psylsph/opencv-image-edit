@@ -381,3 +381,11 @@ torch (restricted unpickler: tensors only) and builds `realesr_general_x4v3.onnx
 context) so memory stays bounded. 2x = the 4x result scaled down. Old algorithm names (`edsr`, `espcn`, ...) are aliases.
 On an existing install: `docker cp realesr-general-x4v3.pth opencv-image-edit:/home/app/models/`. The `EDSR_x*.pb` files
 in the model volume are no longer used and can be deleted.
+
+**1.23.1:** Upscale review fixes. Tiles carry 36 px of context (the network sees 34 px), so a tiled result equals one
+whole-image pass and no seams can show; tiles are 384 px now, which keeps the speed about the same. Tiles go straight into
+the uint8 result, so a 4x photo no longer holds ~1.2 GB of float copies. An unreadable `.pth` (cut-off download) falls back
+to a plain resize with a note instead of failing the edit, and isn't retried until the file changes. The built ONNX
+records which `.pth` it came from, so copying in a new one rebuilds it; an unreadable ONNX is rebuilt. A read-only model
+dir builds once per process instead of on every run. The built ONNX doesn't count for the stage-cache key (it used to
+empty the cache the first time it appeared). The fallback note now reflects what actually ran.
