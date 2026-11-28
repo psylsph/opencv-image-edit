@@ -10,7 +10,7 @@ Covers:
 - ProcessResult fields
 
 The background and upscale stages depend on model files on disk. The matting
-model (``u2netp.onnx``) and the EDSR x2 model are present in the repo's
+model (``u2netp.onnx``) is present in the repo's
 ``models/`` directory, so we exercise the real model path. If a model is
 missing in a CI environment, those tests are skipped rather than failed.
 """
@@ -56,14 +56,6 @@ def _matting_model_available() -> bool:
     from app.config import get_settings
 
     return (Path(get_settings().model_dir) / "u2netp.onnx").exists()
-
-
-def _upscale_model_available(algorithm: str = "edsr", scale: int = 2) -> bool:
-    from pathlib import Path
-
-    from app.config import get_settings
-
-    return (Path(get_settings().model_dir) / f"{algorithm.upper()}_x{scale}.pb").exists()
 
 
 # ---------------------------------------------------------------------------

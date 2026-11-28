@@ -1,92 +1,51 @@
-"""AI upscaling via cv2.dnn_superres, with cv2.INTER_LANCZOS4 fallback.
+"""AI upscaling with Real-ESRGAN compact (ONNX Runtime), with a cv2.INTER_LANCZOS4 fallback.
 
-OpenCV 5.0.0 exposes the dnn_superres module at the top level:
-    cv2.dnn_superres.DnnSuperResImpl_create()
+The app used ``cv2.dnn_superres`` EDSR before, but OpenCV 5 removed the TensorFlow importer its ``.pb`` files need, so
+it never ran (every request failed). ``"realesrgan"`` is the AI choice now; the old names (``"edsr"``, ``"espcn"``,
+``"fsrcnn"``, ``"lapsrn"``) are kept as aliases so saved settings still work. The model is 4x; 2x runs it and scales the
+result down (sharper than a 2x model of this size would be).
 
-Supported algorithms: "edsr" (best quality, slow), "espcn" (fast),
-"fsrcnn" (faster), "lapsrn" (fast, good).
-
-If the corresponding ``.pb`` model file is not present in the model
-directory, ``upscale()`` silently falls back to ``cv2.INTER_LANCZOS4``
-so the pipeline stays usable without any neural-network weights on disk.
+If the model is missing, ``upscale()`` falls back to ``cv2.INTER_LANCZOS4`` so the pipeline stays usable.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from threading import Lock
 
 import cv2
 import numpy as np
 
 from app.exceptions import ModelNotFoundError
+from app.models import realesrgan
 
-SUPPORTED_ALGORITHMS = ("edsr", "espcn", "fsrcnn", "lapsrn")
+SUPPORTED_ALGORITHMS = ("realesrgan",)
+LEGACY_ALIASES = ("edsr", "espcn", "fsrcnn", "lapsrn")  # old cv2.dnn_superres names -> realesrgan
 SUPPORTED_SCALES = (2, 3, 4)
 
 
 class Upscaler:
-    """Lazy-loaded, thread-safe singleton cache of ``cv2.dnn_superres`` upscalers.
-
-    The cache is keyed by ``(algorithm, scale)`` so e.g. an EDSR x4 and an
-    ESPCN x2 can coexist. Calling ``clear_cache()`` (e.g. in tests) resets
-    the cache so the next ``get()`` will re-read the model from disk.
-    """
-
-    _instances: dict[tuple[str, int], cv2.dnn_superres.DnnSuperResImpl] = {}
-    _lock = Lock()
+    """Thin facade kept for callers (``model_cache`` clears it with the other models)."""
 
     @classmethod
-    def get(
-        cls,
-        algorithm: str,
-        scale: int,
-        model_dir: Path,
-    ) -> cv2.dnn_superres.DnnSuperResImpl:
-        """Get or create a cached ``DnnSuperResImpl`` for ``(algorithm, scale)``.
-
-        Raises:
-            ValueError: if ``algorithm`` or ``scale`` is not supported.
-            ModelNotFoundError: if the expected ``.pb`` file is missing.
-        """
-        from app.model_cache import mark_model_used
-
-        mark_model_used()
-        if algorithm not in SUPPORTED_ALGORITHMS:
-            raise ValueError(
-                f"unsupported algorithm: {algorithm!r}; choose from {SUPPORTED_ALGORITHMS}"
-            )
-        if scale not in SUPPORTED_SCALES:
-            raise ValueError(f"unsupported scale: {scale}; choose from {SUPPORTED_SCALES}")
-
-        key = (algorithm, scale)
-        if key in cls._instances:
-            return cls._instances[key]
-
-        with cls._lock:
-            # Re-check under the lock (double-checked locking).
-            if key in cls._instances:
-                return cls._instances[key]
-            model_path = Path(model_dir) / f"{algorithm.upper()}_x{scale}.pb"
-            if not model_path.exists():
-                raise ModelNotFoundError(f"upscale model not found: {model_path}")
-            sr = cv2.dnn_superres.DnnSuperResImpl_create()
-            sr.readModel(str(model_path))
-            sr.setModel(algorithm, scale)
-            cls._instances[key] = sr
-            return sr
+    def available(cls, model_dir: Path | str | None = None) -> bool:
+        d = Path(model_dir) if model_dir is not None else _default_model_dir()
+        return (d / realesrgan.ONNX_NAME).exists() or (d / realesrgan.PTH_NAME).exists()
 
     @classmethod
     def clear_cache(cls) -> None:
-        """Clear the singleton cache (used in tests)."""
-        with cls._lock:
-            cls._instances.clear()
+        realesrgan.clear_cache()
+
+
+def _default_model_dir() -> Path:
+    from app.config import get_settings
+
+    return Path(get_settings().model_dir)
 
 
 def upscale(
     img: np.ndarray,
     scale: int = 2,
-    algorithm: str = "edsr",
+    algorithm: str = "realesrgan",
     model_dir: Path | str | None = None,
 ) -> np.ndarray:
     """Upscale an image by the given factor.
@@ -97,8 +56,8 @@ def upscale(
     Args:
         img: ``uint8`` image — 2D grayscale, 3D BGR, or 3D BGRA.
         scale: 1, 2, 3, or 4. ``1`` is a no-op (returns a copy of the input).
-        algorithm: One of ``"edsr"``, ``"espcn"``, ``"fsrcnn"``, ``"lapsrn"``.
-        model_dir: Directory containing the ``.pb`` model file. Defaults to
+        algorithm: ``"realesrgan"`` (or one of the old EDSR/ESPCN/FSRCNN/LapSRN names, which mean the same now).
+        model_dir: Directory containing the Real-ESRGAN model. Defaults to
             ``settings.model_dir``.
 
     Returns:
@@ -109,12 +68,15 @@ def upscale(
     if scale == 1:
         return img.copy() if isinstance(img, np.ndarray) else img
 
-    # --- resolve model dir -------------------------------------------------
-    if model_dir is None:
-        from app.config import get_settings
-
-        model_dir = get_settings().model_dir
-    model_dir = Path(model_dir)
+    if algorithm in LEGACY_ALIASES:
+        algorithm = "realesrgan"
+    if algorithm not in SUPPORTED_ALGORITHMS:
+        raise ValueError(
+            f"unsupported algorithm: {algorithm!r}; choose from {SUPPORTED_ALGORITHMS}"
+        )
+    if scale not in SUPPORTED_SCALES:
+        raise ValueError(f"unsupported scale: {scale}; choose from {SUPPORTED_SCALES}")
+    model_dir = Path(model_dir) if model_dir is not None else _default_model_dir()
 
     # --- normalize input to 3D BGR (DnnSuperResImpl rejects 2D / 4D) --------
     alpha = None
@@ -133,17 +95,13 @@ def upscale(
         img_3d = img[:, :, :3]  # drop alpha if present
 
     # --- run model OR fall back to LANCZOS4 --------------------------------
+    h, w = img_3d.shape[:2]
     try:
-        sr = Upscaler.get(algorithm, scale, model_dir)
-        out = sr.upsample(img_3d)
+        out = realesrgan.upscale_x4(img_3d, model_dir)
+        if scale != realesrgan.SCALE:
+            out = cv2.resize(out, (w * scale, h * scale), interpolation=cv2.INTER_AREA)
     except ModelNotFoundError:
-        out = cv2.resize(
-            img_3d,
-            None,
-            fx=scale,
-            fy=scale,
-            interpolation=cv2.INTER_LANCZOS4,
-        )
+        out = cv2.resize(img_3d, (w * scale, h * scale), interpolation=cv2.INTER_LANCZOS4)
 
     # --- reattach upscaled alpha if the input had one -----------------------
     if alpha is not None:

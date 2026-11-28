@@ -8,7 +8,7 @@ Endpoints under test:
 
 The tests are designed to exercise the **real** code paths (including
 the real ``u2netp.onnx`` matting model when present). The fixtures
-``require_matting_model`` and ``require_edsr_x2`` skip individual
+``require_matting_model`` skips individual
 tests gracefully if a model file is missing.
 """
 
@@ -72,9 +72,7 @@ class TestHealthEndpoint:
         response = test_client.get("/health")
         body = response.json()
         models = body["models"]
-        # The health endpoint checks at least the EDSR x2 model
-        assert "upscale_edsr_x2" in models
-        assert "upscale_edsr_x4" in models
+        assert "upscale_realesrgan" in models
 
 
 # ===========================================================================

@@ -13,6 +13,7 @@ import cv2
 from fastapi import APIRouter
 
 from app.config import get_settings
+from app.models import realesrgan
 from app.models.lama import _MODEL_FILENAME
 from app.models.matting import DEFAULT_MODEL, MATTING_MODELS
 
@@ -30,8 +31,11 @@ def health() -> dict:
     models_status = {
         "matting": _file_status(model_dir / MATTING_MODELS[DEFAULT_MODEL].filename),
         "inpaint_lama": _file_status(model_dir / _MODEL_FILENAME),
-        "upscale_edsr_x2": _file_status(model_dir / "EDSR_x2.pb"),
-        "upscale_edsr_x4": _file_status(model_dir / "EDSR_x4.pb"),
+        "upscale_realesrgan": _file_status(
+            model_dir / realesrgan.ONNX_NAME
+            if (model_dir / realesrgan.ONNX_NAME).exists()
+            else model_dir / realesrgan.PTH_NAME
+        ),
     }
     any_missing = any(status.startswith("missing") for status in models_status.values())
     return {

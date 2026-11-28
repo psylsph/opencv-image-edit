@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download ONNX and .pb model files for opencv-image-edit.
 
-Downloads U2NetP (matting), EDSR (AI upscale), and MobileSAM (segmentation) to
+Downloads U2NetP (matting), Real-ESRGAN compact (AI upscale), and MobileSAM (segmentation) to
 a target directory. Idempotent — skips files that already exist and match the
 expected SHA256.
 
@@ -52,15 +52,12 @@ MODELS: dict[str, dict] = {
         "sha256": "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
         "size_mb": 213.0,
     },
-    "EDSR_x2.pb": {
-        "url": "https://github.com/Saafke/EDSR_Tensorflow/raw/master/models/EDSR_x2.pb",
-        "sha256": "585623221baa070279a0d1e7e113a4c3faba0f318ca7fdd9a65d9afc0763d9b4",
-        "size_mb": 38.5,
-    },
-    "EDSR_x4.pb": {
-        "url": "https://github.com/Saafke/EDSR_Tensorflow/raw/master/models/EDSR_x4.pb",
-        "sha256": "dd35ce3cae53ecee2d16045e08a932c3e7242d641bb65cb971d123e06904347f",
-        "size_mb": 38.5,
+    "realesr-general-x4v3.pth": {
+        # Real-ESRGAN compact general 4x (BSD-3). The app turns it into ONNX on first use (no torch needed).
+        # Replaces EDSR_x2/x4.pb: OpenCV 5 can't load TensorFlow models.
+        "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
+        "sha256": "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
+        "size_mb": 4.9,
     },
     "mobile_sam_20230629.zip": {
         "url": "https://huggingface.co/vietanhdev/segment-anything-onnx-models/resolve/main/mobile_sam_20230629.zip",

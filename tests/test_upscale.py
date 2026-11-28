@@ -10,7 +10,6 @@ Covers:
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -58,10 +57,13 @@ def _empty_model_dir(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_upscaler_init():
-    """Upscaler() can be constructed (it's a static-method class)."""
-    ups = Upscaler()
-    assert ups is not None
+def test_upscaler_available_only_with_a_model(tmp_path):
+    from app.models import realesrgan
+
+    d = _empty_model_dir(tmp_path)
+    assert not Upscaler.available(d)
+    (d / realesrgan.PTH_NAME).write_bytes(b"x")
+    assert Upscaler.available(d)
 
 
 def test_upscaler_fallback_when_model_missing(tmp_path):
@@ -72,24 +74,14 @@ def test_upscaler_fallback_when_model_missing(tmp_path):
     assert out.dtype == np.uint8
 
 
-def test_upscaler_get_raises_model_not_found(tmp_path):
-    """Upscaler.get() raises ModelNotFoundError when the .pb file is missing."""
-    from app.exceptions import ModelNotFoundError
-
-    with pytest.raises(ModelNotFoundError):
-        Upscaler.get("edsr", 2, _empty_model_dir(tmp_path))
-
-
-def test_upscaler_get_rejects_unsupported_algorithm(tmp_path):
-    """Upscaler.get() rejects algorithms outside the SUPPORTED_ALGORITHMS set."""
+def test_upscale_rejects_unsupported_algorithm(tmp_path):
     with pytest.raises(ValueError, match="unsupported algorithm"):
-        Upscaler.get("not_a_real_algo", 2, _empty_model_dir(tmp_path))
+        upscale(_bgr(10, 10), 2, "not_a_real_algo", _empty_model_dir(tmp_path))
 
 
-def test_upscaler_get_rejects_unsupported_scale(tmp_path):
-    """Upscaler.get() rejects scales outside the SUPPORTED_SCALES set."""
+def test_upscale_rejects_unsupported_scale(tmp_path):
     with pytest.raises(ValueError, match="unsupported scale"):
-        Upscaler.get("edsr", 5, _empty_model_dir(tmp_path))
+        upscale(_bgr(10, 10), 5, "realesrgan", _empty_model_dir(tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -176,12 +168,12 @@ def test_upscaler_scale_one_returns_copy_not_alias():
 # ---------------------------------------------------------------------------
 
 
-def test_supported_algorithms_contains_expected():
-    """SUPPORTED_ALGORITHMS must include the four documented algorithms."""
-    assert "edsr" in SUPPORTED_ALGORITHMS
-    assert "espcn" in SUPPORTED_ALGORITHMS
-    assert "fsrcnn" in SUPPORTED_ALGORITHMS
-    assert "lapsrn" in SUPPORTED_ALGORITHMS
+def test_supported_algorithms_and_old_names():
+    """Real-ESRGAN is the AI upscaler; the old dnn_superres names still work (saved settings) and mean the same."""
+    from app.pipeline.upscale import LEGACY_ALIASES
+
+    assert SUPPORTED_ALGORITHMS == ("realesrgan",)
+    assert set(LEGACY_ALIASES) == {"edsr", "espcn", "fsrcnn", "lapsrn"}
 
 
 def test_supported_scales_contains_expected():
@@ -192,52 +184,146 @@ def test_supported_scales_contains_expected():
 
 
 # ---------------------------------------------------------------------------
-# Caching behavior (mocked)
+# Real-ESRGAN: weights file -> ONNX -> 4x (with generated weights, no model files committed)
 # ---------------------------------------------------------------------------
 
 
-def test_upscaler_caches_model(tmp_path):
-    """Loading the same (algorithm, scale) twice should only call readModel once."""
-    from unittest.mock import MagicMock
-
-    model_dir = tmp_path / "models"
-    model_dir.mkdir()
-    (model_dir / "ESPCN_x2.pb").write_bytes(b"fake frozen graph bytes")
-
-    sr_instance = MagicMock()
-    with patch(
-        "app.pipeline.upscale.cv2.dnn_superres.DnnSuperResImpl_create",
-        return_value=sr_instance,
-    ):
-        a = Upscaler.get("espcn", 2, model_dir)
-        b = Upscaler.get("espcn", 2, model_dir)
-
-    # Same instance returned (cache hit on the second call)
-    assert a is b
-    # DnnSuperResImpl_create called exactly once (proves caching)
-    assert sr_instance.readModel.call_count == 1
-    assert sr_instance.setModel.call_count == 1
+def _fake_weights(zero: bool = False) -> dict[str, np.ndarray]:
+    """A state dict with realesr-general-x4v3's layout (64 features, 32 convs, 4x)."""
+    rng = np.random.default_rng(0)
+    w = {}
+    chans = [3] + [64] * 33 + [48]
+    for k in range(34):
+        i = 2 * k
+        shape = (chans[k + 1], chans[k], 3, 3)
+        w[f"body.{i}.weight"] = (np.zeros(shape) if zero else rng.normal(0, 0.02, shape)).astype(
+            np.float32
+        )
+        w[f"body.{i}.bias"] = np.zeros(chans[k + 1], np.float32)
+        if k < 33:
+            w[f"body.{i + 1}.weight"] = np.full(64, 0.25, np.float32)
+    return w
 
 
-def test_upscaler_clear_cache(tmp_path):
-    """clear_cache() resets the singleton cache so the next get() reloads."""
-    from unittest.mock import MagicMock
+def _write_torch_zip(path: Path, tensors: dict[str, np.ndarray], extra=None) -> None:
+    """Write ``tensors`` in PyTorch's zip checkpoint format (data.pkl + data/<key>) without torch."""
+    import io
+    import pickle
+    import sys
+    import types
+    import zipfile
 
-    model_dir = tmp_path / "models"
-    model_dir.mkdir()
-    (model_dir / "ESPCN_x2.pb").write_bytes(b"fake")
+    fake_utils = types.ModuleType("torch._utils")
+    fake_torch = types.ModuleType("torch")
 
-    sr_a = MagicMock()
-    sr_b = MagicMock()
+    def _rebuild_tensor_v2(*a):  # never called at write time
+        raise AssertionError
 
-    with patch("app.pipeline.upscale.cv2.dnn_superres.DnnSuperResImpl_create", return_value=sr_a):
-        first = Upscaler.get("espcn", 2, model_dir)
+    class FloatStorage:
+        pass
 
-    Upscaler.clear_cache()
+    _rebuild_tensor_v2.__module__, _rebuild_tensor_v2.__qualname__ = (
+        "torch._utils",
+        "_rebuild_tensor_v2",
+    )
+    FloatStorage.__module__, FloatStorage.__qualname__ = "torch", "FloatStorage"
+    fake_utils._rebuild_tensor_v2 = _rebuild_tensor_v2
+    fake_torch.FloatStorage = FloatStorage
+    fake_torch._utils = fake_utils
 
-    with patch("app.pipeline.upscale.cv2.dnn_superres.DnnSuperResImpl_create", return_value=sr_b):
-        second = Upscaler.get("espcn", 2, model_dir)
+    class T:
+        def __init__(self, key, arr):
+            self.key, self.arr = key, arr
 
-    assert first is sr_a
-    assert second is sr_b
-    assert first is not second
+        def __reduce__(self):
+            strides = tuple(s // 4 for s in self.arr.strides)
+            return (
+                _rebuild_tensor_v2,
+                (("storage-ref", self.key, self.arr.size), 0, self.arr.shape, strides, False),
+            )
+
+    storages = {}
+
+    class P(pickle.Pickler):
+        def persistent_id(self, obj):
+            if isinstance(obj, tuple) and obj and obj[0] == "storage-ref":
+                return ("storage", FloatStorage, obj[1], "cpu", obj[2])
+            return None
+
+    objs = {}
+    for n, (name, arr) in enumerate(tensors.items()):
+        arr = np.ascontiguousarray(arr, np.float32)
+        storages[str(n)] = arr.tobytes()
+        objs[name] = T(str(n), arr)
+    saved = {k: sys.modules.get(k) for k in ("torch", "torch._utils")}
+    sys.modules["torch"], sys.modules["torch._utils"] = fake_torch, fake_utils
+    try:
+        buf = io.BytesIO()
+        P(buf, protocol=2).dump({"params": objs} if extra is None else {"params": objs, "x": extra})
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("archive/data.pkl", buf.getvalue())
+        for key, data in storages.items():
+            z.writestr(f"archive/data/{key}", data)
+
+
+def test_weights_file_reads_back_without_torch(tmp_path):
+    from app.models import realesrgan
+
+    w = _fake_weights()
+    _write_torch_zip(tmp_path / "w.pth", w)
+    got = realesrgan.load_pth(tmp_path / "w.pth")
+    assert got.keys() == w.keys()
+    for k in w:
+        assert np.array_equal(got[k], w[k])
+
+
+def test_weights_file_with_anything_but_tensors_is_refused(tmp_path):
+    import pickle
+
+    from app.models import realesrgan
+
+    _write_torch_zip(tmp_path / "w.pth", {"a": np.zeros(2, np.float32)}, extra=Path("/etc"))
+    with pytest.raises(pickle.UnpicklingError, match="refusing"):
+        realesrgan.load_pth(tmp_path / "w.pth")
+
+
+def test_onnx_built_from_weights_is_4x_with_a_nearest_skip(tmp_path):
+    """With every conv zeroed the network is just its skip connection: torch's nearest 4x upsample."""
+    import cv2
+
+    from app.models import realesrgan
+
+    _write_torch_zip(tmp_path / realesrgan.PTH_NAME, _fake_weights(zero=True))
+    img = _bgr(40, 30)
+    out = realesrgan.upscale_x4(img, tmp_path)
+    assert (tmp_path / realesrgan.ONNX_NAME).exists()  # built once, kept for next time
+    assert np.array_equal(out, cv2.resize(img, (160, 120), interpolation=cv2.INTER_NEAREST))
+
+
+def test_tiles_join_without_seams(tmp_path, monkeypatch):
+    """A photo larger than one tile gives the same result as one pass (to rounding at the seams)."""
+    from app.models import realesrgan
+
+    _write_torch_zip(tmp_path / realesrgan.PTH_NAME, _fake_weights())
+    img = _bgr(90, 70)
+    whole = realesrgan.upscale_x4(img, tmp_path)
+    monkeypatch.setattr(realesrgan, "_TILE", 32)
+    tiled = realesrgan.upscale_x4(img, tmp_path)
+    diff = np.abs(whole.astype(int) - tiled.astype(int))
+    assert diff.mean() < 0.5 and diff.max() <= 8
+
+
+def test_upscale_2x_runs_the_4x_model_and_scales_down(tmp_path):
+    from app.models import realesrgan
+
+    _write_torch_zip(tmp_path / realesrgan.PTH_NAME, _fake_weights())
+    out = upscale(
+        _bgr(50, 40), scale=2, algorithm="edsr", model_dir=tmp_path
+    )  # old name still accepted
+    assert out.shape == (80, 100, 3)

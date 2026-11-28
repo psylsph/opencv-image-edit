@@ -22,7 +22,7 @@ Mobile-first AI image editor — background blur/removal, film grain, 4× AI ups
 - **Remove tattoo**: tap or paint a tattoo and the backdrop is removed temporarily, the skin is rebuilt with AI object removal (LaMa) plus matching skin grain, then the backdrop is restored (adjustable amount; colour-based fallback if the model is missing).
 - **Live preview on the phone** — grain, colour filters, sharpness, vignette, sepia and background blur/replace redraw instantly in the browser (WebGL2); the server does the AI steps and the final render.
 - **Film grain** — luminance-aware, Rec.601-weighted noise that preserves subject detail.
-- **AI upscale** — 2× / 4× via OpenCV DNN `cv2.dnn_superres.EDSR` with LANCZOS4 fallback.
+- **AI upscale** — 2× / 4× with Real-ESRGAN compact (`realesr-general-x4v3`, ONNX Runtime, about 30 s for a 1536×1024 photo) with LANCZOS4 fallback.
 - **Filters** — brightness, contrast, saturation, sharpness, sepia, grayscale, blur, vignette, unsharp mask, auto-enhance.
 - **Blur Area** — tap or paint any region and blur it (or blur everything else).
 - **Rotate / flip** — rotate left/right and flip the photo before editing.
@@ -90,7 +90,7 @@ All settings are environment variables. Override them in `docker-compose.yml` or
 | `LOG_LEVEL` | `INFO` | One of `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL`. |
 | `MAX_IMAGE_SIZE_MB` | `10` | Reject uploads larger than this. |
 | `MAX_IMAGE_DIMENSION` | `1536` | Downscale uploads whose long edge exceeds this. |
-| `MODEL_DIR` | `./models` | Where U2NetP / EDSR weights live. |
+| `MODEL_DIR` | `./models` | Where the model weights live. |
 | `RATE_LIMIT_REQUESTS` | `10` | Per-IP request budget. |
 | `RATE_LIMIT_PERIOD` | `60` | Window for the rate limit, in seconds. |
 | `ENABLE_METRICS` | `true` | Expose Prometheus metrics. |
@@ -102,7 +102,7 @@ Copy `.env.example` to `.env` and edit — Docker Compose picks it up automatica
 
 ## 🏗️ Architecture
 
-The whole app is one FastAPI process plus a static PWA. The pipeline is a single OpenCV 5 graph — every stage reads BGR frames in and writes BGR frames out, so there is no round-trip through PIL, no `torch`, and no `rembg`. The only AI model that touches the image is the U2NetP matting network (ONNX Runtime), and the AI upscaler is `cv2.dnn_superres.EDSR` (shipped inside `opencv-contrib-python-headless`).
+The whole app is one FastAPI process plus a static PWA. The pipeline is a single OpenCV 5 graph — every stage reads BGR frames in and writes BGR frames out, so there is no round-trip through PIL, no `torch`, and no `rembg`. The only AI model that touches the image is the U2NetP matting network (ONNX Runtime), and the AI upscaler is Real-ESRGAN compact, built into an ONNX file from the official `.pth` on first use (OpenCV 5 dropped the TensorFlow importer the old EDSR models needed).
 
 The pipeline orchestrator (`app/pipeline/__init__.py`) chains **preprocess → background → grain → upscale → filters → compare** as a single function call. Each stage can be enabled/disabled independently; the orchestrator is the only place that knows about ordering. This is what makes presets possible — a preset is just a `ProcessRequest` with some fields set.
 
@@ -126,7 +126,7 @@ source .venv/bin/activate
 # 3. Dependencies
 pip install -r requirements.txt
 
-# 4. Download model weights (U2NetP + EDSR x2/x4)
+# 4. Download model weights (U2NetP, Real-ESRGAN, ...)
 python scripts/download_models.py ./models
 
 # 5. Run
@@ -178,7 +178,7 @@ ports:
 ```
 
 **First request takes 5–10 s**
-That's the AI models warming up (U2NetP + EDSR). Subsequent requests are sub-second. The warmup is also why the Docker healthcheck has a 30 s `start_period`.
+That's the AI models warming up (U2NetP + Real-ESRGAN). Subsequent requests are sub-second. The warmup is also why the Docker healthcheck has a 30 s `start_period`.
 
 **HEIC files from iPhone aren't loading**
 Make sure `pillow-heif` is installed — it is in `requirements.txt`. If you built a custom image without it, rebuild with `docker compose build --no-cache`.
@@ -203,7 +203,7 @@ MIT — see `LICENSE` (or just use it; the intent is permissive).
 ## 🙏 Credits
 
 - **U2NetP** matting model — [danielgatis/rembg](https://github.com/danielgatis/rembg) (Apache 2.0).
-- **EDSR** super-resolution model — [Saafke/EDSR_Tensorflow](https://github.com/Saafke/EDSR_Tensorflow) (MIT).
+- **Real-ESRGAN** compact super-resolution model — [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD-3).
 - **OpenCV 5** — [opencv.org](https://opencv.org) (Apache 2.0).
 - **FastAPI** — [fastapi.tiangolo.com](https://fastapi.tiangolo.com) (MIT).
 - **ONNX Runtime** — [onnxruntime.ai](https://onnxruntime.ai) (MIT).

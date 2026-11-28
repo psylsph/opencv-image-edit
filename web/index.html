@@ -339,9 +339,8 @@
           <label class="select-row">
             <span>Algorithm</span>
             <select id="upscale-algorithm">
-              <option value="interp" selected>Fast (LANCZOS)</option>
-              <option value="edsr">Best (EDSR, slow)</option>
-              <option value="espcn">Balanced (ESPCN)</option>
+              <option value="interp" selected>Fast (plain resize)</option>
+              <option value="realesrgan">Sharp (AI, ~30 s)</option>
             </select>
           </label>
         </div>
@@ -458,7 +457,7 @@
     <footer class="app-footer">
       <details>
         <summary>About</summary>
-        <p>Mobile-first AI image editor. Powered by OpenCV 5, BiRefNet / U2Net background removal, LaMa inpainting and EDSR upscaling.</p>
+        <p>Mobile-first AI image editor. Powered by OpenCV 5, BiRefNet / U2Net background removal, LaMa inpainting and Real-ESRGAN upscaling.</p>
         <p>All processing happens on-device. No images are uploaded to a third party.</p>
       </details>
     </footer>
@@ -475,6 +474,6 @@
     </button>
   </nav>
 
-  <script type="module" src="app.js?v=62"></script>
+  <script type="module" src="app.js?v=63"></script>
 </body>
 </html>

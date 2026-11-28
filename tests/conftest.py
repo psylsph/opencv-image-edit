@@ -90,15 +90,6 @@ def require_matting_model():
         pytest.skip(f"matting model missing: {model_path}")
 
 
-@pytest.fixture
-def require_edsr_x2():
-    """Skip the test if the EDSR x2 model is not present on disk."""
-    settings = get_settings()
-    model_path = Path(settings.model_dir) / "EDSR_x2.pb"
-    if not model_path.exists():
-        pytest.skip(f"EDSR x2 model missing: {model_path}")
-
-
 # ---------------------------------------------------------------------------
 # Model cache reset (model loading is process-global)
 # ---------------------------------------------------------------------------

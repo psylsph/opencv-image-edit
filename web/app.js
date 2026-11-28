@@ -884,7 +884,10 @@ function applyPreset(name) {
   $("#upscale-enabled").checked = s.upscale.enabled;
   const scaleEl = document.querySelector(`input[name='upscale-scale'][value='${s.upscale.scale}']`);
   if (scaleEl) scaleEl.checked = true;
-  $("#upscale-algorithm").value = s.upscale.algorithm;
+  // Saved settings may name the old EDSR/ESPCN upscalers; they are Real-ESRGAN now.
+  $("#upscale-algorithm").value = ["edsr", "espcn", "fsrcnn", "lapsrn"].includes(s.upscale.algorithm)
+    ? "realesrgan"
+    : s.upscale.algorithm;
   $("#upscale-enabled").dispatchEvent(new Event("change"));
 
   // Filters

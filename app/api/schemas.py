@@ -56,7 +56,8 @@ class GrainRequest(BaseModel):
 class UpscaleRequest(BaseModel):
     enabled: bool = False
     scale: Literal[1, 2, 4] = 2
-    algorithm: Literal["edsr", "espcn", "fsrcnn", "lapsrn", "interp"] = "interp"
+    # "realesrgan" = AI (Real-ESRGAN compact); the old EDSR/ESPCN/... names are aliases for it.
+    algorithm: Literal["realesrgan", "edsr", "espcn", "fsrcnn", "lapsrn", "interp"] = "interp"
 
 
 class FiltersRequest(BaseModel):

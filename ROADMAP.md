@@ -372,3 +372,12 @@ over 5 minutes returns 503. `elapsed_seconds` and the metric exclude queue time.
 longer copied first, and only finished model files (.onnx, .pb, ...) count for the cache key. The Cache-Control middleware
 is plain ASGI now (`@app.middleware("http")` hid the disconnect). Page: tools in the background keep 3 undo steps, a tap
 result keeps its hint, and a failed tap leaves no marker dot.
+
+**1.23.0:** AI upscaling works again, with a new model. OpenCV 5 removed the TensorFlow importer, so EDSR's `.pb` files
+never loaded (every AI upscale failed); converted to ONNX it matched the original but took ~10 min per photo (43M
+parameters). Replaced by Real-ESRGAN compact (`realesr-general-x4v3`, BSD-3, 1.2M parameters): ~34 s for a 1536x1024
+photo at 4x, sharper on photos, no colour shift. The downloader fetches the official `.pth`; the app reads it without
+torch (restricted unpickler: tensors only) and builds `realesr_general_x4v3.onnx` on first use. Tiled (256 px + 16 px
+context) so memory stays bounded. 2x = the 4x result scaled down. Old algorithm names (`edsr`, `espcn`, ...) are aliases.
+On an existing install: `docker cp realesr-general-x4v3.pth opencv-image-edit:/home/app/models/`. The `EDSR_x*.pb` files
+in the model volume are no longer used and can be deleted.

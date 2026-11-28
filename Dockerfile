@@ -9,7 +9,7 @@
 
 # =============================================================
 # Stage 1: Model downloader
-# Downloads AI model files (U2NetP ONNX, EDSR .pb) so the app
+# Downloads AI model files (U2NetP ONNX, Real-ESRGAN .pth, ...) so the app
 # container can use them without re-downloading at runtime.
 # =============================================================
 FROM python:3.12-slim AS model-downloader

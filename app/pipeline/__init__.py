@@ -316,6 +316,13 @@ def _stages(
                     interpolation=cv2.INTER_LANCZOS4,
                 )
             else:
+                from app.pipeline.upscale import Upscaler
+
+                if not Upscaler.available():
+                    st["notes"].append(
+                        "Upscale: the AI model isn't installed, so a plain resize was used "
+                        "(run scripts/download_models.py)."
+                    )
                 up = upscale(st["current"], request.upscale.scale, algorithm)
             st["current"] = st["upscaled"] = up
 
