@@ -6,3 +6,4 @@ transformers==5.22.2
 accelerate==1.15.0
 huggingface-hub==2.4.0
 safetensors>=0.8.0
+peft==0.22.0

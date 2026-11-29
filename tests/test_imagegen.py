@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -12,7 +13,7 @@ import pytest
 from pydantic import ValidationError as SettingsError
 
 from app.config import Settings
-from app.exceptions import ValidationError
+from app.exceptions import ModelNotFoundError, ProcessingError, ValidationError
 from app.models import imagegen
 
 _spec = importlib.util.spec_from_file_location(
@@ -132,6 +133,238 @@ def test_status_without_gpu_build(test_client, not_built) -> None:
 def test_generate_404_without_gpu_build(test_client, not_built) -> None:
     r = test_client.post("/api/v1/generate", data={"prompt": "a cat"})
     assert r.status_code == 404
+
+
+def _fake_settings(**overrides) -> SimpleNamespace:
+    values = {
+        "imagegen_lora": "",
+        "imagegen_lora_file": "",
+        "imagegen_lora_revision": "main",
+        "imagegen_lora_scale": 1.0,
+        "imagegen_model": "black-forest-labs/FLUX.2-klein-4B",
+        "imagegen_revision": "test",
+        "imagegen_backend": "rocm",
+        "model_dir": Path("/tmp/models"),
+        "max_image_dimension": 1536,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_settings_lora_scale_bounds() -> None:
+    assert Settings(_env_file=None).imagegen_lora_scale == 1.0
+    assert Settings(_env_file=None, imagegen_lora_scale=2.0).imagegen_lora_scale == 2.0
+    with pytest.raises(SettingsError):
+        Settings(_env_file=None, imagegen_lora_scale=2.1)
+
+
+def test_lora_source_local_repo_and_missing(monkeypatch, tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter.safetensors"
+    adapter.write_bytes(b"x")
+    monkeypatch.setattr(imagegen, "_settings", lambda: _fake_settings(imagegen_lora=str(adapter)))
+    assert imagegen._lora_source() == (adapter, None)
+    monkeypatch.setattr(imagegen, "_settings", lambda: _fake_settings(imagegen_lora="owner/repo"))
+    assert imagegen._lora_source() == (None, "owner/repo")
+    monkeypatch.setattr(imagegen, "_settings", lambda: _fake_settings())
+    assert imagegen._lora_source() == (None, None)
+    missing = tmp_path / "missing.safetensors"
+    monkeypatch.setattr(imagegen, "_settings", lambda: _fake_settings(imagegen_lora=str(missing)))
+    with pytest.raises(ProcessingError, match="doesn't exist"):
+        imagegen._lora_source()
+
+
+def test_lora_file_is_checked_or_guessed(monkeypatch) -> None:
+    monkeypatch.setattr(imagegen, "_settings", lambda: _fake_settings(imagegen_lora="owner/repo"))
+    monkeypatch.setattr(imagegen, "_list_lora_files", lambda repo, rev: ["a.safetensors"])
+    assert imagegen._lora_filename("owner/repo", "main") == "a.safetensors"
+    monkeypatch.setattr(
+        imagegen, "_list_lora_files", lambda repo, rev: ["a.safetensors", "b.safetensors"]
+    )
+    with pytest.raises(ProcessingError, match="imagegen_lora_file"):
+        imagegen._lora_filename("owner/repo", "main")
+    monkeypatch.setattr(
+        imagegen,
+        "_settings",
+        lambda: _fake_settings(imagegen_lora="owner/repo", imagegen_lora_file="b.safetensors"),
+    )
+    assert imagegen._lora_filename("owner/repo", "main") == "b.safetensors"
+    monkeypatch.setattr(
+        imagegen,
+        "_settings",
+        lambda: _fake_settings(imagegen_lora="owner/repo", imagegen_lora_file="c.safetensors"),
+    )
+    with pytest.raises(ProcessingError, match="isn't in"):
+        imagegen._lora_filename("owner/repo", "main")
+
+
+def test_apply_lora_loads_and_fuses(tmp_path: Path) -> None:
+    calls = []
+
+    class Pipe:
+        def load_lora_weights(self, path):
+            calls.append(("load", path))
+
+        def fuse_lora(self, lora_scale):
+            calls.append(("fuse", lora_scale))
+
+    adapter = tmp_path / "adapter.safetensors"
+    imagegen.apply_lora(Pipe(), adapter, 0.75)
+    assert calls == [("load", str(adapter)), ("fuse", 0.75)]
+
+
+def _blank_download() -> dict:
+    return {
+        "state": "downloading",
+        "error": None,
+        "path": None,
+        "total": None,
+        "lora_path": None,
+        "lora_state": "downloading",
+        "lora_error": None,
+    }
+
+
+def test_download_worker_marks_a_local_lora_ready(monkeypatch, tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter.safetensors"
+    adapter.write_bytes(b"x")
+    download = _blank_download()
+    monkeypatch.setattr(imagegen, "_download", download)
+    monkeypatch.setattr(imagegen, "_settings", lambda: _fake_settings(imagegen_lora=str(adapter)))
+    monkeypatch.setattr(imagegen, "_local_model_dir", lambda: tmp_path)
+    monkeypatch.setattr(imagegen, "_resolve_lora", lambda local_only: adapter)
+    imagegen._download_worker()
+    assert download["state"] == "ready" and download["path"] == str(tmp_path)
+    assert download["lora_state"] == "ready" and download["lora_path"] == str(adapter)
+
+
+def test_download_worker_records_a_lora_error(monkeypatch, tmp_path: Path) -> None:
+    download = _blank_download()
+    tries = []
+
+    def fail(local_only):
+        tries.append(local_only)
+        raise RuntimeError("no network")
+
+    monkeypatch.setattr(imagegen, "_download", download)
+    monkeypatch.setattr(imagegen, "_settings", lambda: _fake_settings(imagegen_lora="owner/repo"))
+    monkeypatch.setattr(imagegen, "_local_model_dir", lambda: tmp_path)
+    monkeypatch.setattr(imagegen, "_resolve_lora", fail)
+    monkeypatch.setattr(imagegen.logger, "exception", lambda *a, **k: None)
+    imagegen._download_worker()
+    assert tries == [True, False]  # cache first, then the network
+    assert download["state"] == "ready" and download["error"] is None
+    assert download["lora_state"] == "error" and "no network" in download["lora_error"]
+
+
+def test_status_reports_the_lora(monkeypatch) -> None:
+    monkeypatch.setattr(imagegen, "_engine", None)
+    monkeypatch.setattr(imagegen, "included", lambda: True)
+    monkeypatch.setattr(
+        imagegen,
+        "probe_gpu",
+        lambda: {"available": True, "name": "gpu", "vram_gib": 12.0, "index": 0, "reason": None},
+    )
+    monkeypatch.setattr(
+        imagegen,
+        "_settings",
+        lambda: _fake_settings(
+            imagegen_lora="owner/repo", imagegen_lora_file="a.safetensors", imagegen_lora_scale=0.8
+        ),
+    )
+    monkeypatch.setattr(
+        imagegen,
+        "_download",
+        {
+            "state": "ready",
+            "error": None,
+            "path": "/models/imagegen",
+            "total": None,
+            "lora_path": "/models/imagegen/a.safetensors",
+            "lora_state": "ready",
+            "lora_error": None,
+        },
+    )
+    st = imagegen.status()
+    assert st["ready"] is True
+    assert st["lora"] == {
+        "configured": True,
+        "source": "owner/repo",
+        "file": "a.safetensors",
+        "scale": 0.8,
+        "state": "ready",
+        "error": None,
+        "loaded": False,
+        "loaded_file": None,
+    }
+
+
+def test_a_failed_lora_is_not_ready_and_blocks_loading(monkeypatch) -> None:
+    monkeypatch.setattr(imagegen, "included", lambda: True)
+    monkeypatch.setattr(
+        imagegen,
+        "probe_gpu",
+        lambda: {"available": True, "name": "gpu", "vram_gib": 12.0, "index": 0, "reason": None},
+    )
+    monkeypatch.setattr(
+        imagegen,
+        "_settings",
+        lambda: _fake_settings(imagegen_lora="owner/repo", imagegen_lora_file="a.safetensors"),
+    )
+    monkeypatch.setattr(
+        imagegen,
+        "_download",
+        {
+            "state": "ready",
+            "error": None,
+            "path": "/models/imagegen",
+            "total": None,
+            "lora_path": None,
+            "lora_state": "error",
+            "lora_error": "bad file",
+        },
+    )
+    st = imagegen.status()
+    assert st["ready"] is False
+    monkeypatch.setattr(imagegen, "status", lambda: st)
+    with pytest.raises(ModelNotFoundError, match="LoRA"):
+        imagegen.get_engine()
+
+
+def test_a_lora_that_fails_to_load_is_recorded(monkeypatch, tmp_path: Path) -> None:
+    class FakeCuda:
+        @staticmethod
+        def empty_cache() -> None:
+            pass
+
+    monkeypatch.setitem(
+        sys.modules, "torch", SimpleNamespace(OutOfMemoryError=RuntimeError, cuda=FakeCuda())
+    )
+
+    def fail(*args, **kwargs):
+        raise ProcessingError("the LoRA adapter doesn't fit")
+
+    monkeypatch.setattr(imagegen, "_engine", None)
+    monkeypatch.setattr(imagegen, "ImageGenerator", fail)
+    st = {
+        "included": True,
+        "gpu": {"available": True, "name": "gpu", "vram_gib": 12.0, "index": 0, "reason": None},
+        "lora": {"configured": True, "state": "ready", "error": None, "scale": 1.0},
+        "ready": True,
+        "weights": {"state": "ready", "error": None},
+    }
+    monkeypatch.setattr(imagegen, "status", lambda: st)
+    download = _blank_download()
+    download.update(
+        state="ready",
+        path=str(tmp_path),
+        lora_path=str(tmp_path / "adapter.safetensors"),
+        lora_state="ready",
+    )
+    monkeypatch.setattr(imagegen, "_download", download)
+    with pytest.raises(ProcessingError, match="couldn't be loaded"):
+        imagegen.get_engine()
+    assert download["lora_state"] == "error"
+    assert "doesn't fit" in download["lora_error"]
 
 
 class _StubEngine:

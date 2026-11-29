@@ -13,7 +13,7 @@ services:
         # none | rocm | cuda. scripts/detect_gpu.py sets it in .env when this host has a suitable GPU; with none the
         # image has no image generation (and no torch).
         IMAGEGEN_BACKEND: ${IMAGEGEN_BACKEND:-none}
-    image: opencv-image-edit:1.24.0
+    image: opencv-image-edit:1.25.0
     container_name: opencv-image-edit
     restart: unless-stopped
     # Keep image processing from starving Docker, Tailscale, or the host.
@@ -37,6 +37,11 @@ services:
       MODEL_IDLE_TIMEOUT_SECONDS: "180"
       ENABLE_METRICS: "true"
       METRICS_PORT: "9090"
+      # Optional LoRA fused into the image model: a local .safetensors file or a Hugging Face repo id (+ file).
+      IMAGEGEN_LORA: "${IMAGEGEN_LORA:-}"
+      IMAGEGEN_LORA_FILE: "${IMAGEGEN_LORA_FILE:-}"
+      IMAGEGEN_LORA_REVISION: "${IMAGEGEN_LORA_REVISION:-main}"
+      IMAGEGEN_LORA_SCALE: "${IMAGEGEN_LORA_SCALE:-1.0}"
     volumes:
       - model-cache:/home/app/models
       - temp-data:/tmp/opencv-image-edit

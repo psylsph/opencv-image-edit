@@ -402,3 +402,10 @@ kernels for RDNA3 are experimental and broke images (flash: noise; memory-effici
 attention runs in exact 1024-query chunks instead; the VAE decodes in 512 px tiles; MIOpen's kernel cache lives in the
 model volume (first image after a restart ~9 s instead of ~3 min; each new image shape compiles once). Out of GPU memory
 (e.g. a local LLM holding the card) is a readable 503. No content filter is added.
+
+**1.25.0:** Optional LoRA for image generation. `IMAGEGEN_LORA` takes a local `.safetensors` file or a Hugging Face repo
+id (`IMAGEGEN_LORA_FILE` names the file inside it); the adapter downloads into the model volume and is fused into the
+transformer at `IMAGEGEN_LORA_SCALE` (default 1.0) before the model is placed on the GPU, so it costs no extra VRAM per
+step. `peft` is installed only in GPU builds. `/api/v1/generate/status` reports the LoRA's state and error; a configured
+LoRA that fails to download or load is not silently ignored. Only klein 4B adapters fit: klein 9B and FLUX.1 LoRAs are
+rejected by tensor shape (the 4B transformer is 3072 wide with 5 double + 20 single blocks).

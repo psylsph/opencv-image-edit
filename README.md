@@ -79,6 +79,14 @@ into the `model-cache` volume; the *Generate a picture* panel shows the progress
 says what was found. The app adds no content filter of its own. On an RX 7700 XT (12 GB) a 1024×1024 picture takes
 ~14 s (~40 s with a reference photo); a local LLM holding the GPU has to be unloaded first.
 
+An optional LoRA can be fused into the transformer: set `IMAGEGEN_LORA` to a local `.safetensors` file or a Hugging
+Face repo id (then also set `IMAGEGEN_LORA_FILE` to the file inside it; `IMAGEGEN_LORA_REVISION` defaults to `main`).
+It downloads into the same model volume, is fused at `IMAGEGEN_LORA_SCALE` (default 1.0) before the model goes on
+the GPU, and its state appears under `lora` in `/api/v1/generate/status`. A local path is read inside the container,
+so copy the file into the volume first (e.g.
+`docker cp adapter.safetensors opencv-image-edit:/home/app/models/imagegen/`) or use a repo id. Only 4B-compatible
+LoRAs work; klein 9B and FLUX.1 LoRAs are not interchangeable with this model.
+
 ---
 
 ## 📖 Usage

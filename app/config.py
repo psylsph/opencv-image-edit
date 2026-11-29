@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     # A Hugging Face repo id (downloaded into model_dir/imagegen at that revision) or a local diffusers directory.
     imagegen_model: str = "black-forest-labs/FLUX.2-klein-4B"
     imagegen_revision: str = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
+    # Optional LoRA fused into the transformer: a local .safetensors file or a Hugging Face repo id. Empty = none.
+    # A repo id needs imagegen_lora_file (the .safetensors to download); a local path works offline.
+    imagegen_lora: str = ""
+    imagegen_lora_file: str = ""
+    imagegen_lora_revision: str = "main"
+    imagegen_lora_scale: float = Field(default=1.0, ge=0.0, le=2.0)
 
     # Metrics
     enable_metrics: bool = True
@@ -55,7 +61,7 @@ class Settings(BaseSettings):
     grain_intensity_max: float = Field(default=1.0, gt=0.0, le=2.0)
 
     # App metadata
-    app_version: str = "1.24.0"
+    app_version: str = "1.25.0"
     app_name: str = "opencv-image-edit"
 
     @field_validator("log_level")

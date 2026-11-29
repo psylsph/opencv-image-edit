@@ -7,6 +7,9 @@ and the tests run without it.
 - **Weights** (~16 GB: transformer 7.8, Qwen3 text encoder 8.1, VAE 0.2) download into ``MODEL_DIR/imagegen`` in a
   background thread when the app starts, pinned to ``imagegen_revision``; ``status()`` reports progress. A local
   directory in ``imagegen_model`` is used as is.
+- **LoRA** (optional): ``imagegen_lora`` is a local ``.safetensors`` file or a Hugging Face repo id (with
+  ``imagegen_lora_file``). It is downloaded into the same cache and fused into the transformer at
+  ``imagegen_lora_scale`` before the model is placed on the GPU. No adapter weights are stored in this repository.
 - **Placement** on a 12 GB card: the transformer and VAE stay on the GPU; the text encoder stays in RAM and is streamed
   to the GPU block by block for each prompt (diffusers group offloading), so the two never need VRAM at once. With
   24 GB or more everything sits on the GPU.
@@ -48,7 +51,15 @@ REF_MAX_SIDE = (
 FULL_GPU_GIB = 22.0  # above this the text encoder stays on the GPU too
 
 _download_lock = threading.Lock()
-_download: dict[str, Any] = {"state": "idle", "error": None, "path": None, "total": None}
+_download: dict[str, Any] = {
+    "state": "idle",
+    "error": None,
+    "path": None,
+    "total": None,
+    "lora_path": None,
+    "lora_state": "idle",
+    "lora_error": None,
+}
 _engine_lock = threading.Lock()
 _engine: ImageGenerator | None = None
 _gpu_probe: dict | None = None
@@ -191,6 +202,97 @@ def _local_model_dir() -> Path | None:
     return p if p.is_dir() else None
 
 
+def _lora_source() -> tuple[Path | None, str | None]:
+    """The configured LoRA: ``(local_path, None)``, ``(None, repo_id)``, or ``(None, None)`` when none is set."""
+    raw = _settings().imagegen_lora.strip()
+    if not raw:
+        return None, None
+    p = Path(raw).expanduser()
+    # A repo id also contains "/", so only an absolute path, a dot/tilde path or a .safetensors name is a local file.
+    if p.is_absolute() or raw.startswith((".", "~")) or raw.endswith(".safetensors"):
+        if not p.exists():
+            raise ProcessingError(f"the image LoRA path doesn't exist: {raw}")
+        return p, None
+    return None, raw
+
+
+def _list_lora_files(repo: str, revision: str) -> list[str]:
+    from huggingface_hub import list_repo_files
+
+    return list_repo_files(repo, revision=revision)
+
+
+def _lora_filename(repo: str, revision: str) -> str:
+    """The .safetensors to load: ``imagegen_lora_file``, or the only one in the repo."""
+    name = _settings().imagegen_lora_file.strip()
+    files = [f for f in _list_lora_files(repo, revision) if f.endswith(".safetensors")]
+    if name:
+        if name not in files:
+            raise ProcessingError(
+                f"the image LoRA file {name!r} isn't in {repo} (found: {', '.join(files) or 'none'})"
+            )
+        return name
+    if len(files) == 1:
+        return files[0]
+    if not files:
+        raise ProcessingError(f"no .safetensors file in the image LoRA repo {repo}")
+    raise ProcessingError(
+        f"the image LoRA repo {repo} has several .safetensors files; set imagegen_lora_file to one of: "
+        + ", ".join(files)
+    )
+
+
+def _resolve_lora(local_only: bool) -> Path | None:
+    """A local path, or download the configured repo file into the model cache."""
+    local, repo = _lora_source()
+    if local is not None:
+        return local
+    if repo is None:
+        return None
+    from huggingface_hub import hf_hub_download
+
+    s = _settings()
+    name = s.imagegen_lora_file.strip()
+    if not name:
+        if local_only:
+            raise ProcessingError(
+                f"the image LoRA {repo} is configured without imagegen_lora_file; set it to the .safetensors "
+                "file name so the LoRA can be loaded without asking Hugging Face for the file list"
+            )
+        name = _lora_filename(repo, s.imagegen_lora_revision)
+    kwargs = {
+        "repo_id": repo,
+        "filename": name,
+        "revision": s.imagegen_lora_revision,
+        "cache_dir": str(_cache_dir()),
+    }
+    try:
+        path = hf_hub_download(**kwargs, local_files_only=True)
+    except Exception:
+        if local_only:
+            raise
+        path = hf_hub_download(**kwargs)
+    return Path(path)
+
+
+def _lora_total_bytes() -> int:
+    """Size of the configured LoRA file (0 when local or unknown), for the download progress."""
+    _, repo = _lora_source()
+    if repo is None:
+        return 0
+    from huggingface_hub import HfApi
+
+    s = _settings()
+    name = s.imagegen_lora_file.strip()
+    info = HfApi().model_info(repo, revision=s.imagegen_lora_revision, files_metadata=True)
+    if not name:  # no file configured: only count it when the repo has a single adapter
+        files = [f.rfilename for f in info.siblings if f.rfilename.endswith(".safetensors")]
+        if len(files) != 1:
+            return 0
+        name = files[0]
+    return sum(f.size or 0 for f in info.siblings if f.rfilename == name)
+
+
 def _downloaded_bytes() -> int:
     root = _cache_dir()
     if not root.exists():
@@ -223,25 +325,50 @@ def _total_bytes() -> int | None:
         )
         from fnmatch import fnmatch
 
-        return sum(
+        total = sum(
             f.size or 0 for f in info.siblings if any(fnmatch(f.rfilename, pat) for pat in _ALLOW)
         )
+        return total + _lora_total_bytes()
     except Exception:
         return None
 
 
 def _download_worker() -> None:
     try:
-        try:
-            path = _snapshot(local_only=True)
-        except Exception:
-            with _download_lock:
-                _download["total"] = _total_bytes()
-            logger.info("imagegen: downloading %s", _settings().imagegen_model)
-            path = _snapshot(local_only=False)
+        local = _local_model_dir()
+        if local is not None:
+            path = local
+        else:
+            try:
+                path = _snapshot(local_only=True)
+            except Exception:
+                with _download_lock:
+                    _download["total"] = _total_bytes()
+                logger.info("imagegen: downloading %s", _settings().imagegen_model)
+                path = _snapshot(local_only=False)
+        lora_path = None
+        lora_error = None
+        if _settings().imagegen_lora.strip():
+            try:
+                lora_path = _resolve_lora(local_only=True)
+            except Exception:
+                try:
+                    lora_path = _resolve_lora(local_only=False)
+                except Exception as exc:
+                    logger.exception("imagegen: the LoRA couldn't be downloaded")
+                    lora_error = str(exc)
         with _download_lock:
-            _download.update(state="ready", path=str(path), error=None)
+            _download.update(
+                state="ready",
+                path=str(path),
+                error=None,
+                lora_path=str(lora_path) if lora_path is not None else None,
+                lora_state="ready" if lora_path is not None else ("error" if lora_error else "off"),
+                lora_error=lora_error,
+            )
         logger.info("imagegen: weights ready at %s", path)
+        if lora_path is not None:
+            logger.info("imagegen: LoRA ready at %s", lora_path)
     except Exception as exc:
         logger.exception("imagegen: weight download failed")
         with _download_lock:
@@ -249,17 +376,15 @@ def _download_worker() -> None:
 
 
 def start_download() -> None:
-    """Fetch the weights in the background (no-op if not built in, no GPU, already running or done)."""
+    """Fetch the weights (and LoRA) in the background (no-op if not built in, no GPU, already running or done)."""
     if not included() or not probe_gpu()["available"]:
         return
-    local = _local_model_dir()
     with _download_lock:
-        if local is not None:
-            _download.update(state="ready", path=str(local), error=None)
-            return
         if _download["state"] in ("downloading", "ready"):
             return
-        _download.update(state="downloading", error=None)
+        _download.update(state="downloading", error=None, lora_error=None)
+        if _settings().imagegen_lora.strip():
+            _download["lora_state"] = "downloading"
     threading.Thread(target=_download_worker, name="imagegen-download", daemon=True).start()
 
 
@@ -273,14 +398,31 @@ def status() -> dict:
         weights["done_bytes"] = _downloaded_bytes()
         weights["total_bytes"] = dl["total"]
     s = _settings()
+    lora_configured = bool(s.imagegen_lora.strip())
+    lora = {
+        "configured": lora_configured,
+        "source": s.imagegen_lora.strip() or None,
+        "file": s.imagegen_lora_file.strip() or None,
+        "scale": s.imagegen_lora_scale,
+        "state": dl["lora_state"],
+        "error": dl["lora_error"],
+        "loaded": bool(_engine is not None and _engine.lora is not None),
+        "loaded_file": _engine.lora if _engine is not None else None,
+    }
     return {
         "included": included(),
         "backend": s.imagegen_backend,
         "gpu": gpu,
         "model": s.imagegen_model,
         "weights": weights,
+        "lora": lora,
         "loaded": _engine is not None,
-        "ready": bool(included() and gpu["available"] and dl["state"] == "ready"),
+        "ready": bool(
+            included()
+            and gpu["available"]
+            and dl["state"] == "ready"
+            and not (lora_configured and dl["lora_state"] == "error")
+        ),
         "max_references": MAX_REFERENCES,
         "max_pixels": MAX_PIXELS,
     }
@@ -350,10 +492,27 @@ def _gpu_memory_error(device_index: int, during: str) -> GpuMemoryError:
     )
 
 
+def apply_lora(pipe, path: Path, scale: float) -> None:
+    """Load a LoRA adapter and fuse it into the transformer.
+
+    Fusing happens before the pipeline is placed on the GPU: the adapter is fixed for this engine, and baked-in
+    weights avoid a second set of tensors and the per-step adapter overhead on a 12 GB card.
+    """
+    pipe.load_lora_weights(str(path))
+    pipe.fuse_lora(lora_scale=scale)
+
+
 class ImageGenerator:
     """The loaded pipeline, placed for the card's memory."""
 
-    def __init__(self, path: Path, device_index: int, vram_gib: float) -> None:
+    def __init__(
+        self,
+        path: Path,
+        device_index: int,
+        vram_gib: float,
+        lora_path: Path | None = None,
+        lora_scale: float = 1.0,
+    ) -> None:
         import torch
         from diffusers import Flux2KleinPipeline
         from diffusers.hooks import apply_group_offloading
@@ -361,6 +520,15 @@ class ImageGenerator:
         self.device = torch.device("cuda", device_index)
         self.chunk_attention = bool(torch.version.hip)  # see chunked_sdpa
         pipe = Flux2KleinPipeline.from_pretrained(str(path), dtype=torch.bfloat16)
+        self.lora = None
+        if lora_path is not None:
+            try:
+                apply_lora(pipe, lora_path, lora_scale)
+            except Exception as exc:
+                raise ProcessingError(
+                    f"the image LoRA {lora_path.name} couldn't be loaded: {exc}"
+                ) from exc
+            self.lora = lora_path.name
         if vram_gib >= FULL_GPU_GIB:
             pipe.to(self.device)
             self.placement = "gpu"
@@ -441,6 +609,8 @@ def get_engine() -> ImageGenerator:
         )
     if not st["gpu"]["available"]:
         raise ModelNotFoundError(st["gpu"]["reason"] or "no GPU")
+    if st["lora"]["configured"] and st["lora"]["state"] == "error":
+        raise ModelNotFoundError(f"the image LoRA couldn't be prepared: {st['lora']['error']}")
     if not st["ready"]:
         w = st["weights"]
         if w["state"] == "error":
@@ -454,18 +624,39 @@ def get_engine() -> ImageGenerator:
             gpu = st["gpu"]
             with _download_lock:
                 path = Path(_download["path"])
+                lora_path = Path(_download["lora_path"]) if _download["lora_path"] else None
             import torch
 
             try:
-                _engine = ImageGenerator(path, gpu["index"], gpu["vram_gib"])
+                _engine = ImageGenerator(
+                    path,
+                    gpu["index"],
+                    gpu["vram_gib"],
+                    lora_path=lora_path,
+                    lora_scale=st["lora"]["scale"],
+                )
             except torch.OutOfMemoryError as exc:
                 raise _gpu_memory_error(gpu["index"], "loading the image model") from exc
+            except ProcessingError as exc:
+                # A configured LoRA that downloads but doesn't fit this transformer: remember it, so status() shows
+                # why and the next request fails fast instead of retrying the load.
+                if lora_path is not None:
+                    with _download_lock:
+                        _download.update(lora_state="error", lora_error=exc.message)
+                gc.collect()
+                torch.cuda.empty_cache()
+                raise ProcessingError(f"the image model couldn't be loaded: {exc}") from exc
             except Exception as exc:
                 logger.exception("imagegen: loading the model failed")
                 gc.collect()
                 torch.cuda.empty_cache()  # whatever reached the GPU before the failure
                 raise ProcessingError(f"the image model couldn't be loaded: {exc}") from exc
-            logger.info("imagegen: loaded on %s (%s)", gpu["name"], _engine.placement)
+            logger.info(
+                "imagegen: loaded on %s (%s%s)",
+                gpu["name"],
+                _engine.placement,
+                f", LoRA {_engine.lora}" if _engine.lora else "",
+            )
         return _engine
 
 
