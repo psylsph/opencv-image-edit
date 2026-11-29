@@ -24,7 +24,8 @@ services:
     cpus: 3.0
     pids_limit: 256
     ports:
-      - "8000:8000"   # FastAPI + static PWA
+      # Host port 8010 -> the app's 8000: 8000 is already used on this host. Change the left side if 8010 is taken.
+      - "8010:8000"   # FastAPI + static PWA
       - "9090:9090"   # Prometheus metrics
     environment:
       HOST: "0.0.0.0"
@@ -37,6 +38,9 @@ services:
       MODEL_IDLE_TIMEOUT_SECONDS: "180"
       ENABLE_METRICS: "true"
       METRICS_PORT: "9090"
+      # Image model: a Hugging Face repo id or a local diffusers directory (e.g. an already-downloaded model volume).
+      IMAGEGEN_MODEL: "${IMAGEGEN_MODEL:-black-forest-labs/FLUX.2-klein-4B}"
+      IMAGEGEN_REVISION: "${IMAGEGEN_REVISION:-e7b7dc27f91deacad38e78976d1f2b499d76a294}"
       # Optional LoRA fused into the image model: a local .safetensors file or a Hugging Face repo id (+ file).
       IMAGEGEN_LORA: "${IMAGEGEN_LORA:-}"
       IMAGEGEN_LORA_FILE: "${IMAGEGEN_LORA_FILE:-}"

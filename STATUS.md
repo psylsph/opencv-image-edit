@@ -93,17 +93,32 @@ scale 1.0, one reference image (an AI-generated, non-sensitive woman), 1024x1024
   took ~268 s while MIOpen compiled kernels; once the volume's `MIOPEN_*` cache was warm, runs took ~40 s. On a normal
   install the app user owns the model volume, so this is a test-volume artifact rather than a code change.
 
+## Deployment (this host)
+
+- The LoRA is enabled in the local `.env` at the verified revision
+  `874118af4c71ffd2fc98fff5e66f46fcc855672f`, scale 1.0. The repo defaults remain off: the image is opt-in.
+- `IMAGEGEN_MODEL=/home/app/models/imagegen` uses the diffusers directory already in the model volume, so no 16 GB
+  re-download. `docker-compose.yml` now passes `IMAGEGEN_MODEL` and `IMAGEGEN_REVISION` through to the container.
+- The app publishes **host port 8010** -> container 8000. Port 8000 is held by `multi-agent-book-writer-app-1`; 8010
+  was free. Prometheus stays on 9090. README and the troubleshooting section use 8010.
+- The model volume was missing the standard models because the volume had been created by a one-off root download;
+  the baked models were copied from the image into it (`cp -an`, then chown 1000). `GET /health` is now `ok`.
+- `opencv-image-edit:1.25.0` was rebuilt and started. `GET /api/v1/generate/status` reports
+  `lora.state=ready`; a 512x512 text-only test loaded the pipeline and reported `lora.loaded=true`
+  (`ExcellentFullNude_F2K4B_1.safetensors`) in 29 s. The app is running at `http://localhost:8010`.
+
 ## Next steps
 
 1. If a future prompt is actually refused by the stock text encoder, re-evaluate the public
    `Cordux/flux2-klein-4B-uncensored-text-encoder` mirror; keep the gated `ponpoke` original out of the dependencies.
 2. Consider a smaller default output size or a clearer "another program is using the GPU" note when a reference is
    supplied on a 12 GB card; the current 1024x1024 path needs ~10.2 GiB and leaves little headroom.
-3. Leave the LoRA off by default; users opt in with `IMAGEGEN_LORA` and a 4B-compatible file.
+3. Leave the LoRA off by default in the repository; this host enables it through `.env`.
 
 ## Repository state
 
 The Qwen integration remains reverted. The optional LoRA support, documentation and `STATUS.md` are the new project
-changes. The `opencv-image-edit:1.25.0` image is built locally; the test container was removed and
-`vid-ed-mobile-worker-1` was restarted. The model volume contains the base weights, the LoRA cache and a warm MIOpen
-cache. `STATUS.md` and the LoRA test outputs are not part of the shipped model data.
+changes. The `opencv-image-edit:1.25.0` image is rebuilt and running on 8010. The model volume contains the base
+weights, the LoRA cache, a warm MIOpen cache and the standard models. The unrelated `vid-ed-mobile-worker-1` is
+running again and holds ~1.07 GiB of VRAM, so 1024x1024 generation with a reference still needs it stopped; 512x512
+works with it running. No generated image or adapter weight is committed.

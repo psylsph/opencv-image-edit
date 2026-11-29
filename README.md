@@ -54,7 +54,9 @@ cd opencv-image-edit
 docker compose up -d
 ```
 
-Open **http://localhost:8000** in your browser. The first request after boot takes ~3 s while the AI models warm up; subsequent requests are sub-second.
+Open **http://localhost:8010** in your browser (Compose publishes the container's 8000 on 8010; change the left side
+of the mapping if you prefer another host port). The first request after boot takes ~3 s while the AI models warm up;
+subsequent requests are sub-second.
 
 > **Updating:** `docker compose pull && docker compose up -d`
 > **With image generation:** build with `scripts/up.sh` instead (see below).
@@ -198,8 +200,9 @@ The suite is ~80% coverage on the pipeline; the AI models are exercised in tests
 
 ## 🐛 Troubleshooting
 
-**`Bind for 0.0.0.0:8000 failed: port is already allocated`**
-Something else is using port 8000. Either stop it, or remap in `docker-compose.yml`:
+**`Bind for 0.0.0.0:8010 failed: port is already allocated`**
+Something else is using port 8010. Either stop it, or change the left side of the port mapping in
+`docker-compose.yml`:
 ```yaml
 ports:
   - "8765:8000"
