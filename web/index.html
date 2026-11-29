@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
-  <link rel="stylesheet" href="style.css?v=28" />
+  <link rel="stylesheet" href="style.css?v=29" />
 </head>
 <body>
   <main class="app">
@@ -28,6 +28,44 @@
       </button>
       <p class="upload-hint">PNG, JPEG, HEIC, WebP • max 10MB</p>
       <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif" hidden />
+      <!-- Only shown when the server was built with a GPU (GET /api/v1/generate/status says included). -->
+      <details class="control-group gen-group" id="gen-group" hidden>
+        <summary>
+          <span class="control-icon" aria-hidden="true">✨</span>
+          <span>Generate a picture</span>
+        </summary>
+        <div class="control-body">
+          <label class="gen-prompt-label" for="gen-prompt">Describe the picture</label>
+          <textarea id="gen-prompt" rows="3" maxlength="4000" placeholder="e.g. the person from the first photo on a beach at sunset, in the style of the second"></textarea>
+          <div class="gen-refs">
+            <button id="gen-ref-btn" class="btn btn-secondary" type="button">🖼️ Add reference photos</button>
+            <input id="gen-ref-input" type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif" multiple hidden />
+            <div id="gen-ref-thumbs" class="gen-ref-thumbs" aria-label="Reference photos"></div>
+          </div>
+          <label class="checkbox-row" id="gen-use-photo-row" hidden>
+            <input type="checkbox" id="gen-use-photo" />
+            <span>Use the current photo as a reference</span>
+          </label>
+          <p class="control-hint">References guide the subject, style or layout; refer to them in the prompt as "the first photo", "the second photo"…</p>
+          <fieldset class="segmented" id="gen-size">
+            <legend class="sr-only">Picture shape</legend>
+            <label><input type="radio" name="gen-size" value="auto" checked /><span>Auto</span></label>
+            <label><input type="radio" name="gen-size" value="square" /><span>Square</span></label>
+            <label><input type="radio" name="gen-size" value="portrait" /><span>Tall</span></label>
+            <label><input type="radio" name="gen-size" value="landscape" /><span>Wide</span></label>
+          </fieldset>
+          <label class="slider-row">
+            <span>Steps <output id="gen-steps-value">4</output></span>
+            <input type="range" id="gen-steps" min="1" max="12" step="1" value="4" />
+          </label>
+          <div class="select-row">
+            <label for="gen-seed">Seed</label>
+            <input type="number" id="gen-seed" inputmode="numeric" min="0" max="2147483646" placeholder="random" />
+          </div>
+          <button id="gen-btn" class="btn btn-primary" type="button" disabled>✨ Generate</button>
+          <p class="face-note" id="gen-note" aria-live="polite" hidden></p>
+        </div>
+      </details>
       <div id="preview-container" hidden>
         <div class="preview-stack">
           <div id="zoom-layer" class="zoom-layer">
@@ -474,6 +512,6 @@
     </button>
   </nav>
 
-  <script type="module" src="app.js?v=63"></script>
+  <script type="module" src="app.js?v=64"></script>
 </body>
 </html>

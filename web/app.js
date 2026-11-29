@@ -319,6 +319,7 @@ function bindEvents() {
   });
 
   initFaceUi();
+  initGenUi();
 
   // Bottom nav: Edit | Process | Result
   $("#nav-edit").addEventListener("click", () => setView("edit"));
@@ -659,6 +660,7 @@ function loadFile(file) {
   state.file = file;
   state.previewUrl = URL.createObjectURL(file);
   onFaceSourceChanged();
+  renderGenUi();
 
   // Wire up natural-dimension capture for the mask canvas
   const img = $("#preview");
@@ -730,6 +732,7 @@ function clearFile() {
   stopLivePreview();
   state.file = null;
   onFaceSourceChanged();
+  renderGenUi();
   if (state.previewUrl) {
     URL.revokeObjectURL(state.previewUrl);
     state.previewUrl = null;
@@ -2002,4 +2005,177 @@ function drawFaceOverlay() {
       svg.appendChild(t);
     }
   });
+}
+
+// --- Generate a picture (text prompt + reference photos) ---
+// Only in server builds that found a GPU when they were built; GET /api/v1/generate/status says so. The result becomes
+// the working photo, so every other tool can edit it.
+const GEN_SIZES = { square: [1024, 1024], portrait: [896, 1184], landscape: [1184, 896] };
+const genUi = { status: null, refs: [], busy: false, pollTimer: 0, lastSeed: null };
+
+function initGenUi() {
+  $("#gen-ref-btn").addEventListener("click", () => $("#gen-ref-input").click());
+  $("#gen-ref-input").addEventListener("change", (e) => {
+    const added = Array.from(e.target.files || []);
+    e.target.value = "";
+    for (const file of added) genUi.refs.push({ file, url: URL.createObjectURL(file) });
+    const max = genMaxRefs();
+    if (genUi.refs.length > max) {
+      genUi.refs.splice(max).forEach((r) => URL.revokeObjectURL(r.url));
+      setGenNote(`At most ${max} reference photos (including the current photo).`);
+    }
+    renderGenUi();
+  });
+  $("#gen-use-photo").addEventListener("change", renderGenUi);
+  $("#gen-prompt").addEventListener("input", renderGenUi);
+  $("#gen-steps").addEventListener("input", () => { $("#gen-steps-value").textContent = $("#gen-steps").value; });
+  $("#gen-btn").addEventListener("click", generateImage);
+  $("#gen-group").addEventListener("toggle", () => { if ($("#gen-group").open) refreshGenStatus(); });
+  refreshGenStatus();
+}
+
+function genMaxRefs() {
+  const max = genUi.status?.max_references || 4;
+  return state.file && $("#gen-use-photo").checked ? max - 1 : max;
+}
+
+async function refreshGenStatus() {
+  clearTimeout(genUi.pollTimer);
+  try {
+    const r = await fetch("/api/v1/generate/status");
+    if (!r.ok) return;
+    genUi.status = await r.json();
+  } catch { return; }
+  renderGenUi();
+  // While the weights download, keep the note's progress current (only while someone is looking at it).
+  if (genUi.status.included && !genUi.status.ready && genUi.status.weights?.state === "downloading") {
+    genUi.pollTimer = setTimeout(() => { if ($("#gen-group").open) refreshGenStatus(); }, 4000);
+  }
+}
+
+function setGenNote(text, isError = false) {
+  const n = $("#gen-note");
+  n.textContent = text;
+  n.hidden = !text;
+  n.classList.toggle("is-error", isError);
+}
+
+function genStatusNote(st) {
+  if (!st.gpu?.available) return st.gpu?.reason || "No GPU available.";
+  const w = st.weights || {};
+  if (w.state === "error") return `The image model couldn't be downloaded: ${w.error}`;
+  if (w.state === "downloading") {
+    const gb = (b) => (b / 1e9).toFixed(1);
+    return w.total_bytes
+      ? `Downloading the image model: ${gb(w.done_bytes)} of ${gb(w.total_bytes)} GB…`
+      : `Downloading the image model: ${gb(w.done_bytes || 0)} GB so far…`;
+  }
+  if (w.state !== "ready") return "The image model isn't downloaded yet.";
+  return "";
+}
+
+function renderGenUi() {
+  const st = genUi.status;
+  const group = $("#gen-group");
+  if (!group) return;
+  group.hidden = !st?.included;
+  if (!st?.included) return;
+  $("#gen-use-photo-row").hidden = !state.file;
+  const box = $("#gen-ref-thumbs");
+  box.replaceChildren(...genUi.refs.map((r, i) => {
+    const wrap = document.createElement("div");
+    wrap.className = "gen-ref";
+    const img = document.createElement("img");
+    img.src = r.url;
+    img.alt = `Reference ${i + 1}`;
+    const n = document.createElement("small");
+    n.textContent = String(i + 1 + (state.file && $("#gen-use-photo").checked ? 1 : 0));
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.setAttribute("aria-label", `Remove reference ${i + 1}`);
+    rm.innerHTML = '<span aria-hidden="true">✕</span>';
+    rm.addEventListener("click", () => {
+      URL.revokeObjectURL(r.url);
+      genUi.refs.splice(i, 1);
+      renderGenUi();
+    });
+    wrap.append(img, n, rm);
+    return wrap;
+  }));
+  $("#gen-ref-btn").disabled = genUi.refs.length >= genMaxRefs();
+  const note = genStatusNote(st);
+  if (!genUi.busy && note) setGenNote(note, st.weights?.state === "error" || !st.gpu?.available);
+  else if (!genUi.busy && $("#gen-note").dataset.kind !== "result") setGenNote("");
+  const hasPrompt = $("#gen-prompt").value.trim().length > 0;
+  $("#gen-btn").disabled = !st.ready || genUi.busy || state.processing || !hasPrompt;
+  $("#gen-btn").textContent = genUi.busy ? "Generating…" : "✨ Generate";
+}
+
+async function generateImage() {
+  if (genUi.busy || !genUi.status?.ready) return;
+  const prompt = $("#gen-prompt").value.trim();
+  if (!prompt) return;
+  const form = new FormData();
+  form.append("prompt", prompt);
+  if (state.file && $("#gen-use-photo").checked) form.append("references", state.file);
+  for (const r of genUi.refs) form.append("references", r.file);
+  const shape = document.querySelector("input[name='gen-size']:checked")?.value || "auto";
+  if (GEN_SIZES[shape]) {
+    form.append("width", String(GEN_SIZES[shape][0]));
+    form.append("height", String(GEN_SIZES[shape][1]));
+  }
+  form.append("steps", $("#gen-steps").value);
+  const seed = $("#gen-seed").value.trim();
+  if (seed !== "") form.append("seed", seed);
+  const job = Math.random().toString(36).slice(2, 12);
+  form.append("job", job);
+
+  genUi.busy = true;
+  $("#gen-note").dataset.kind = "";
+  state.processing = true;  // keeps Process (and rotate) off while the GPU is busy
+  updateProcessButton();
+  renderGenUi();
+  setGenNote("Starting…");
+  let polling = true;
+  const poll = setInterval(async () => {
+    try {
+      const r = await fetch(`/api/v1/progress/${job}`);
+      if (!r.ok || !polling) return;
+      const p = await r.json();
+      if (!polling) return;
+      if (p.queued) setGenNote("Waiting for another run to finish…");
+      else if (p.current) setGenNote(p.of ? `${p.current}: step ${p.step} of ${p.of}…` : `${p.current}…`);
+    } catch { /* next poll */ }
+  }, 700);
+  const finish = () => {
+    polling = false;
+    clearInterval(poll);
+    genUi.busy = false;
+    state.processing = false;
+    updateProcessButton();
+    renderGenUi();
+  };
+  let data;
+  try {
+    const resp = await fetch("/api/v1/generate", { method: "POST", body: form });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try { const b = await resp.json(); msg = b.detail || b.message || msg; } catch { /* keep the status */ }
+      throw new Error(msg);
+    }
+    data = await resp.json();
+  } catch (err) {
+    finish();
+    setGenNote(`Error: ${err.message}`, true);
+    refreshGenStatus();
+    return;
+  }
+  finish();
+  genUi.lastSeed = data.seed;
+  const blob = await (await fetch(data.image)).blob();
+  loadFile(new File([blob], `generated-${data.seed}.png`, { type: "image/png" }));
+  $("#gen-note").dataset.kind = "result";
+  setGenNote(`Generated ${data.width}×${data.height} in ${data.elapsed_seconds.toFixed(1)}s · seed ${data.seed} (type it into Seed to get this picture again).`);
+  $("#gen-group").open = false;
+  $("#preview-container").scrollIntoView({ behavior: "smooth", block: "start" });
 }

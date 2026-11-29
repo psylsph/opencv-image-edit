@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     # Memory the stage cache (earlier runs' intermediate images) may hold; 0 turns it off.
     stage_cache_mb: int = Field(default=768, ge=0, le=8192)
 
+    # Image generation: only in images built on a host with a suitable GPU (scripts/detect_gpu.py sets the build arg,
+    # the Dockerfile bakes it in as IMAGEGEN_BACKEND). "none" = not built in.
+    imagegen_backend: str = "none"
+    # A Hugging Face repo id (downloaded into model_dir/imagegen at that revision) or a local diffusers directory.
+    imagegen_model: str = "black-forest-labs/FLUX.2-klein-4B"
+    imagegen_revision: str = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
+
     # Metrics
     enable_metrics: bool = True
     metrics_port: int = 9090
@@ -48,7 +55,7 @@ class Settings(BaseSettings):
     grain_intensity_max: float = Field(default=1.0, gt=0.0, le=2.0)
 
     # App metadata
-    app_version: str = "1.23.1"
+    app_version: str = "1.24.0"
     app_name: str = "opencv-image-edit"
 
     @field_validator("log_level")
@@ -59,6 +66,14 @@ class Settings(BaseSettings):
         if v_upper not in allowed:
             raise ValueError(f"log_level must be one of {allowed}, got {v!r}")
         return v_upper
+
+    @field_validator("imagegen_backend")
+    @classmethod
+    def validate_imagegen_backend(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in {"none", "rocm", "cuda"}:
+            raise ValueError(f"imagegen_backend must be none, rocm or cuda, got {v!r}")
+        return v
 
     @field_validator("model_dir")
     @classmethod

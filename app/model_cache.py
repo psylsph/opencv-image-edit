@@ -62,6 +62,7 @@ def clear_all_model_caches() -> None:
     """Release every cached model session and return free arenas to Linux."""
     from app.models.anime import clear_anime_cache
     from app.models.face import clear_face_cache
+    from app.models.imagegen import clear_imagegen_cache
     from app.models.lama import LaMa
     from app.models.matting import clear_matting_cache
     from app.models.painting import clear_paint_cache
@@ -75,6 +76,7 @@ def clear_all_model_caches() -> None:
     Upscaler.clear_cache()
     clear_anime_cache()
     clear_paint_cache()
+    clear_imagegen_cache()
     from app.pipeline import clear_stage_cache
 
     clear_stage_cache()  # the cached intermediate images go too, or they would stay resident while idle

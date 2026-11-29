@@ -19,6 +19,22 @@ Guidance for AI coding agents (and humans) working in this repo.
 - When `web/` assets change, bump `CACHE_VERSION` in `web/sw.js` (and the
   `?v=` query strings in `web/index.html`) so the PWA drops its cached copy.
 
+## Image generation (GPU builds only)
+
+- Included only when the build host has a suitable GPU: `scripts/detect_gpu.py` (stdlib) writes `IMAGEGEN_BACKEND`
+  and `COMPOSE_FILE` into `.env`; the Dockerfile installs torch + `requirements-imagegen.txt` only for `rocm`/`cuda`.
+  Build with `scripts/up.sh` (detect, then `docker compose up -d --build`). Never import torch at module level outside
+  `app/models/imagegen.py`'s functions: the default image has no torch.
+- FLUX.2 [klein] 4B via diffusers, pinned to a revision in `app/config.py`; weights (~16 GB) download into
+  `MODEL_DIR/imagegen` at startup. On a 12 GB card the transformer + VAE stay on the GPU and the text encoder is
+  streamed from RAM (group offload), hence the 16 GB `mem_limit` in the GPU compose overrides. Tests stub the engine.
+- On ROCm don't switch on `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL`: its flash and memory-efficient attention kernels
+  gave noise / corrupt bands on gfx1101. `chunked_sdpa` (exact) keeps attention within 12 GB instead. Judge changes by
+  eye at 1024x1024 *and* with a reference image; 512x512 looked fine with the broken kernels.
+- The dev box is an RX 7700 XT (12 GB, gfx1101, ROCm 7.2); local LLMs (llama.cpp, ollama) share that GPU, so
+  out-of-memory there is reported as a readable 503, not a crash. ROCm also lists the CPU's iGPU (with system RAM as
+  its memory): `pick_device` skips integrated GPUs.
+
 ## Tests
 
 - `pytest` (install `requirements.txt` + `pytest httpx` in a venv).

@@ -1,0 +1,8 @@
+# Image generation (FLUX.2 [klein] via diffusers). Installed only when the build host has a suitable GPU:
+# scripts/detect_gpu.py sets IMAGEGEN_BACKEND and the Dockerfile installs torch for that backend first
+# (from the PyTorch wheel index), then these. Without a GPU none of this is in the image.
+diffusers==0.42.1
+transformers==5.22.2
+accelerate==1.15.0
+huggingface-hub==2.4.0
+safetensors>=0.8.0

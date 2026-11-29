@@ -9,7 +9,19 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app.api import blur, faces, health, inpaint, matte, models, presets, process, segment, tattoo
+from app.api import (
+    blur,
+    faces,
+    generate,
+    health,
+    inpaint,
+    matte,
+    models,
+    presets,
+    process,
+    segment,
+    tattoo,
+)
 from app.config import get_settings
 from app.exceptions import AppError
 from app.monitoring import metrics_response, start_metrics_server
@@ -21,6 +33,10 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     if settings.enable_metrics:
         start_metrics_server(settings.metrics_port)
+    # Image generation (GPU builds only): fetch the weights now, so the first Generate doesn't wait ~16 GB.
+    from app.models.imagegen import start_download
+
+    start_download()
     yield
 
 
@@ -52,6 +68,7 @@ def create_app() -> FastAPI:
     app.include_router(faces.router)
     app.include_router(tattoo.router)
     app.include_router(models.router)
+    app.include_router(generate.router)
 
     # Metrics
     @app.get("/metrics")

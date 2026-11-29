@@ -389,3 +389,16 @@ to a plain resize with a note instead of failing the edit, and isn't retried unt
 records which `.pth` it came from, so copying in a new one rebuilds it; an unreadable ONNX is rebuilt. A read-only model
 dir builds once per process instead of on every run. The built ONNX doesn't count for the stage-cache key (it used to
 empty the cache the first time it appeared). The fallback note now reflects what actually ran.
+
+**1.24.0:** Image generation from a text prompt and up to 4 reference photos (FLUX.2 [klein] 4B, Apache 2.0, via
+diffusers), only in images built on a host with a suitable GPU. Docker builds can't see GPUs, so `scripts/detect_gpu.py`
+decides on the host (AMD with `/dev/kfd`, or NVIDIA with the Container Toolkit; >= 10 GiB VRAM) and writes
+`IMAGEGEN_BACKEND` + `COMPOSE_FILE` to `.env`; `scripts/up.sh` = detect + `docker compose up -d --build`. Without a GPU
+the image is unchanged (no torch). With one it gains torch 2.14.1 (ROCm 7.2 or CUDA 13.0) + diffusers and the weights
+(~16 GB) download into the model volume on first start. The result becomes the working photo. On the RX 7700 XT (12 GB):
+transformer + VAE stay on the GPU, the text encoder streams from RAM per prompt (leaf-level group offload; identical
+embeddings), peak 8.9 GB VRAM and ~10.7 GB RAM; 1024x1024 in ~14 s, ~40 s with one reference. ROCm's fused attention
+kernels for RDNA3 are experimental and broke images (flash: noise; memory-efficient: bands of corrupt rows), so on ROCm
+attention runs in exact 1024-query chunks instead; the VAE decodes in 512 px tiles; MIOpen's kernel cache lives in the
+model volume (first image after a restart ~9 s instead of ~3 min; each new image shape compiles once). Out of GPU memory
+(e.g. a local LLM holding the card) is a readable 503. No content filter is added.

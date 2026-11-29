@@ -1,0 +1,15 @@
+# Added by scripts/detect_gpu.py (via COMPOSE_FILE in .env) when the host has an AMD GPU that ROCm can use.
+# Passes the GPU into the container for image generation.
+services:
+  opencv-image-edit:
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    # The host groups that own /dev/kfd and /dev/dri (numeric: the names don't exist inside the image).
+    group_add:
+      - "${GPU_VIDEO_GID:-44}"
+      - "${GPU_RENDER_GID:-992}"
+    # The FLUX.2 [klein] text encoder (8 GB) lives in RAM and is streamed to the GPU per prompt.
+    mem_limit: 16g
+    environment:
+      IMAGEGEN_BACKEND: rocm

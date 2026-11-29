@@ -9,7 +9,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: opencv-image-edit:1.23.1
+      args:
+        # none | rocm | cuda. scripts/detect_gpu.py sets it in .env when this host has a suitable GPU; with none the
+        # image has no image generation (and no torch).
+        IMAGEGEN_BACKEND: ${IMAGEGEN_BACKEND:-none}
+    image: opencv-image-edit:1.24.0
     container_name: opencv-image-edit
     restart: unless-stopped
     # Keep image processing from starving Docker, Tailscale, or the host.

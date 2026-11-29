@@ -843,3 +843,42 @@ body[data-view="edit"] .output-section { display: none; }
 .save-row .btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .save-row [hidden] { display: none; }
 .save-hint { margin: 8px 0 0; font-size: 13px; color: var(--muted, #9aa3b2); line-height: 1.4; }
+
+/* --- Generate a picture (GPU builds only) --- */
+.gen-group { margin-top: 12px; }
+.gen-prompt-label { font-size: 13px; font-weight: 500; color: var(--fg-dim); }
+#gen-prompt, #gen-seed {
+  background: var(--surface-2);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 16px; /* 16px so iOS Safari doesn't zoom in on focus */
+  font-family: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+#gen-prompt { resize: vertical; min-height: 88px; }
+#gen-seed { min-height: 46px; }
+#gen-prompt:focus, #gen-seed:focus { outline: none; border-color: var(--accent); }
+.gen-refs { display: flex; flex-direction: column; gap: 8px; }
+.gen-ref-thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.gen-ref-thumbs:empty { display: none; }
+.gen-ref { position: relative; width: 64px; height: 64px; }
+.gen-ref img { width: 100%; height: 100%; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); }
+.gen-ref button {
+  position: absolute; top: -10px; right: -10px;
+  width: 44px; height: 44px; /* tap target; the visible dot is smaller */
+  border: 0; padding: 0; background: transparent; cursor: pointer;
+  display: grid; place-items: center;
+}
+.gen-ref button span {
+  width: 24px; height: 24px; border-radius: 50%;
+  background: var(--surface-3); color: var(--fg); font-size: 13px; line-height: 24px; text-align: center;
+  border: 1px solid var(--border);
+}
+.gen-ref small {
+  position: absolute; left: 4px; bottom: 4px; font-size: 11px; font-weight: 700;
+  background: rgba(0, 0, 0, 0.6); color: #fff; border-radius: 6px; padding: 0 5px;
+}
+#gen-btn { width: 100%; min-height: 48px; }

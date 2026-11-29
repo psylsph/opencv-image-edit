@@ -2,7 +2,8 @@
 # =============================================================
 # opencv-image-edit — production Docker image
 # Multi-stage build: download model files in stage 1, ship a
-# lean runtime image in stage 2. No torch, no rembg, no
+# lean runtime image in stage 2. No torch (unless the build host has a GPU:
+# see IMAGEGEN_BACKEND below), no rembg, no
 # Real-ESRGAN — just opencv-contrib-python-headless + onnxruntime.
 # Target image size: ~800 MB.
 # =============================================================
@@ -56,6 +57,25 @@ WORKDIR /home/app
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
     && rm -f /tmp/requirements.txt
+
+# Image generation is included only when the build host has a suitable GPU. Docker builds can't see GPUs, so
+# scripts/detect_gpu.py decides on the host and passes IMAGEGEN_BACKEND (via .env -> docker-compose build args):
+#   none (default) - nothing extra, the image stays lean
+#   rocm           - PyTorch for AMD ROCm 7.2 (Radeon RX 7000 / gfx110x and newer)
+#   cuda           - PyTorch for NVIDIA CUDA 13.0
+# The weights (~16 GB) are not baked in: the app downloads them into MODEL_DIR on first start.
+ARG IMAGEGEN_BACKEND=none
+ARG TORCH_VERSION=2.14.1
+COPY requirements-imagegen.txt /tmp/requirements-imagegen.txt
+RUN case "$IMAGEGEN_BACKEND" in \
+        none) ;; \
+        rocm) pip install --no-cache-dir "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/rocm7.2 ;; \
+        cuda) pip install --no-cache-dir "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cu130 ;; \
+        *) echo "unknown IMAGEGEN_BACKEND: $IMAGEGEN_BACKEND (none, rocm or cuda)" >&2; exit 1 ;; \
+    esac \
+    && if [ "$IMAGEGEN_BACKEND" != none ]; then pip install --no-cache-dir -r /tmp/requirements-imagegen.txt; fi \
+    && rm -f /tmp/requirements-imagegen.txt
+ENV IMAGEGEN_BACKEND=${IMAGEGEN_BACKEND}
 
 # Copy application code
 COPY app/ /home/app/app/

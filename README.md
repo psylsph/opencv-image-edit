@@ -25,6 +25,7 @@ Mobile-first AI image editor — background blur/removal, film grain, 4× AI ups
 - **AI upscale** — 2× / 4× with Real-ESRGAN compact (`realesr-general-x4v3`, ONNX Runtime, about 30 s for a 1536×1024 photo) with LANCZOS4 fallback.
 - **Filters** — brightness, contrast, saturation, sharpness, sepia, grayscale, blur, vignette, unsharp mask, auto-enhance.
 - **Blur Area** — tap or paint any region and blur it (or blur everything else).
+- **Generate a picture** (GPU builds only): describe a picture and optionally give up to 4 reference photos (the current photo can be one); FLUX.2 [klein] 4B makes a new image that becomes the working photo, so every other tool can edit it. Only built in when the build host has a suitable GPU (AMD with ROCm or NVIDIA, ≥ 10 GB VRAM); see *Image generation* below.
 - **Rotate / flip** — rotate left/right and flip the photo before editing.
 - **Before/after comparison** — side-by-side and diff overlay.
 - **Presets** — one-tap *Portrait*, *Landscape*, *Vintage*, *Minimal*.
@@ -56,7 +57,27 @@ docker compose up -d
 Open **http://localhost:8000** in your browser. The first request after boot takes ~3 s while the AI models warm up; subsequent requests are sub-second.
 
 > **Updating:** `docker compose pull && docker compose up -d`
+> **With image generation:** build with `scripts/up.sh` instead (see below).
 > **Stopping:** `docker compose down` (your settings and temp files live in Docker volumes and survive restarts).
+
+### Image generation (only with a GPU)
+
+Docker builds can't see the GPU, so a script decides on the host and tells compose:
+
+```bash
+scripts/up.sh                       # = python3 scripts/detect_gpu.py && docker compose up -d --build
+python3 scripts/detect_gpu.py --print   # just report what it finds
+python3 scripts/detect_gpu.py --force none   # build without generation even with a GPU
+```
+
+`detect_gpu.py` looks for an AMD card that ROCm can use (`/dev/kfd`, VRAM from sysfs) or an NVIDIA card (`nvidia-smi`
+plus the NVIDIA Container Toolkit) with at least 10 GiB of VRAM, and writes `IMAGEGEN_BACKEND` (`rocm`, `cuda` or
+`none`) and `COMPOSE_FILE` to `.env`. After that a plain `docker compose up -d --build` keeps building the same way.
+With a GPU the image gains PyTorch + diffusers (several GB larger) and `docker-compose.<backend>.yml` passes the GPU into
+the container; without one nothing changes. On first start the app downloads FLUX.2 [klein] 4B (~16 GB, Apache 2.0)
+into the `model-cache` volume; the *Generate a picture* panel shows the progress. `GET /api/v1/generate/status`
+says what was found. The app adds no content filter of its own. On an RX 7700 XT (12 GB) a 1024×1024 picture takes
+~14 s (~40 s with a reference photo); a local LLM holding the GPU has to be unloaded first.
 
 ---
 
